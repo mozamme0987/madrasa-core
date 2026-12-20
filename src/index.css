@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 150 24% 98%;
+    --foreground: 168 34% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 168 34% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 168 34% 12%;
+    --primary: 168 62% 23%;
+    --primary-foreground: 150 40% 98%;
+    --secondary: 160 26% 94%;
+    --secondary-foreground: 168 45% 18%;
+    --muted: 160 20% 95%;
+    --muted-foreground: 168 12% 42%;
+    --accent: 42 58% 92%;
+    --accent-foreground: 168 45% 18%;
+    --destructive: 0 68% 46%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 162 18% 88%;
+    --input: 162 18% 88%;
+    --ring: 168 62% 23%;
+    --chart-1: 168 62% 32%;
+    --chart-2: 42 70% 55%;
+    --chart-3: 190 50% 45%;
+    --chart-4: 150 40% 60%;
+    --chart-5: 20 70% 60%;
+    --radius: 0.9rem;
+    --font-heading: "Tiro Bangla", "Hind Siliguri", serif;
+    --font-body: "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
+    --font-display: "Tiro Bangla", "Hind Siliguri", serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sidebar-background: 168 62% 20%;
+    --sidebar-foreground: 150 40% 96%;
+    --sidebar-primary: 42 70% 60%;
+    --sidebar-primary-foreground: 168 45% 14%;
+    --sidebar-accent: 168 45% 28%;
+    --sidebar-accent-foreground: 150 40% 98%;
+    --sidebar-border: 168 40% 30%;
+    --sidebar-ring: 42 70% 60%;
+  }
+
+  .dark {
+    --background: 170 30% 8%;
+    --foreground: 150 25% 96%;
+    --card: 170 26% 11%;
+    --card-foreground: 150 25% 96%;
+    --popover: 170 26% 11%;
+    --popover-foreground: 150 25% 96%;
+    --primary: 165 45% 55%;
+    --primary-foreground: 170 40% 10%;
+    --secondary: 170 20% 17%;
+    --secondary-foreground: 150 25% 96%;
+    --muted: 170 20% 17%;
+    --muted-foreground: 160 12% 66%;
+    --accent: 42 30% 22%;
+    --accent-foreground: 42 60% 88%;
+    --destructive: 0 55% 42%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 170 18% 20%;
+    --input: 170 18% 20%;
+    --ring: 165 45% 55%;
+    --chart-1: 165 50% 50%;
+    --chart-2: 42 70% 60%;
+    --chart-3: 190 50% 55%;
+    --chart-4: 150 40% 60%;
+    --chart-5: 20 70% 60%;
+    --sidebar-background: 170 28% 10%;
+    --sidebar-foreground: 150 25% 94%;
+    --sidebar-primary: 42 70% 60%;
+    --sidebar-primary-foreground: 170 40% 10%;
+    --sidebar-accent: 170 20% 17%;
+    --sidebar-accent-foreground: 150 25% 96%;
+    --sidebar-border: 170 18% 20%;
+    --sidebar-ring: 42 70% 60%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-background text-foreground font-body antialiased;
+    font-feature-settings: "liga" 1;
+  }
+}
+
+@layer utilities {
+  .card-soft {
+    @apply rounded-3xl border border-border/70 bg-card;
+    box-shadow: 0 1px 2px rgba(15, 60, 50, 0.04), 0 12px 32px -24px rgba(15, 60, 50, 0.35);
+  }
+}

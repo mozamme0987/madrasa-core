@@ -1,0 +1,77 @@
+{
+  "name": "Organizations",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "\u09ae\u09be\u09a6\u09b0\u09be\u09b8\u09be\u09b0 \u09a8\u09be\u09ae"
+    },
+    "address": {
+      "type": "string",
+      "description": "\u09a0\u09bf\u0995\u09be\u09a8\u09be"
+    },
+    "phone": {
+      "type": "string",
+      "description": "\u09af\u09cb\u0997\u09be\u09af\u09cb\u0997\u09c7\u09b0 \u09ab\u09cb\u09a8 \u09a8\u09ae\u09cd\u09ac\u09b0"
+    },
+    "owner_email": {
+      "type": "string",
+      "format": "email",
+      "description": "\u09aa\u09cd\u09b0\u09a4\u09bf\u09b7\u09cd\u09a0\u09be\u09a8\u09c7\u09b0 \u09ae\u09be\u09b2\u09bf\u0995\u09c7\u09b0 \u0987\u09ae\u09c7\u0987\u09b2"
+    },
+    "ai_provider": {
+      "type": "string",
+      "description": "\u0986\u09b0\u09ac\u09bf \u09a8\u09be\u09ae \u09aa\u09cd\u09b0\u09b8\u09cd\u09a4\u09be\u09ac\u09c7\u09b0 \u099c\u09a8\u09cd\u09af AI \u09aa\u09cd\u09b0\u09cb\u09ad\u09be\u0987\u09a1\u09be\u09b0",
+      "enum": [
+        "openai",
+        "anthropic"
+      ],
+      "default": "openai"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u09a4\u09c8\u09b0\u09bf\u09b0 \u09b8\u09ae\u09af\u09bc"
+    }
+  },
+  "required": [
+    "name",
+    "owner_email"
+  ],
+  "rls": {
+    "read": {
+      "$or": [
+        {
+          "data.owner_email": "{{user.email}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "$or": [
+        {
+          "data.owner_email": "{{user.email}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

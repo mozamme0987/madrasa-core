@@ -1,0 +1,45 @@
+{
+  "name": "FeeCategories",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations রেকর্ডের আইডি"
+    },
+    "name": {
+      "type": "string",
+      "description": "ক্যাটাগরির নাম (যেমন আবাসিক, খাবার, দান, বৃত্তি)"
+    },
+    "default_amount": {
+      "type": "number",
+      "description": "ডিফল্ট পরিমাণ",
+      "default": 0
+    }
+  },
+  "required": [
+    "organization_id",
+    "name"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

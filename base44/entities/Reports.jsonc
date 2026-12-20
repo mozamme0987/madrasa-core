@@ -1,0 +1,49 @@
+{
+  "name": "Reports",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations রেকর্ডের আইডি"
+    },
+    "month": {
+      "type": "string",
+      "description": "রিপোর্টের মাস (YYYY-MM)"
+    },
+    "file_url": {
+      "type": "string",
+      "description": "রিপোর্ট ফাইলের লিংক"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "তৈরির সময়"
+    }
+  },
+  "required": [
+    "organization_id",
+    "month"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

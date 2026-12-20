@@ -1,0 +1,66 @@
+{
+  "name": "Memberships",
+  "type": "object",
+  "properties": {
+    "user_email": {
+      "type": "string",
+      "format": "email",
+      "description": "\u09b8\u09a6\u09b8\u09cd\u09af\u09c7\u09b0 \u0987\u09ae\u09c7\u0987\u09b2"
+    },
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations \u09b0\u09c7\u0995\u09b0\u09cd\u09a1\u09c7\u09b0 \u0986\u0987\u09a1\u09bf"
+    },
+    "role": {
+      "type": "string",
+      "description": "\u09aa\u09cd\u09b0\u09a4\u09bf\u09b7\u09cd\u09a0\u09be\u09a8\u09c7 \u09ad\u09c2\u09ae\u09bf\u0995\u09be",
+      "enum": [
+        "admin",
+        "teacher"
+      ],
+      "enumColors": [
+        "blue",
+        "gray"
+      ],
+      "default": "admin"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "\u09af\u09cb\u0997\u09a6\u09be\u09a8\u09c7\u09b0 \u09b8\u09ae\u09af\u09bc"
+    }
+  },
+  "required": [
+    "user_email",
+    "organization_id"
+  ],
+  "rls": {
+    "read": {
+      "$or": [
+        {
+          "data.user_email": "{{user.email}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

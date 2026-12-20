@@ -1,0 +1,147 @@
+{
+  "name": "Students",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations রেকর্ডের আইডি"
+    },
+    "dakhila_number": {
+      "type": "string",
+      "description": "দাখিলা নম্বর"
+    },
+    "roll_number": {
+      "type": "string",
+      "description": "রোল নম্বর"
+    },
+    "birth_reg_number": {
+      "type": "string",
+      "description": "জন্ম নিবন্ধন নম্বর (১৭ সংখ্যা)"
+    },
+    "nid_number": {
+      "type": "string",
+      "description": "জাতীয় পরিচয়পত্র নম্বর (১০ সংখ্যা, ঐচ্ছিক)"
+    },
+    "name": {
+      "type": "string",
+      "description": "শিক্ষার্থীর নাম (বাংলা)"
+    },
+    "name_en": {
+      "type": "string",
+      "description": "শিক্ষার্থীর নাম (ইংরেজি)"
+    },
+    "name_ar": {
+      "type": "string",
+      "description": "শিক্ষার্থীর নাম (আরবি)"
+    },
+    "name_ar_status": {
+      "type": "string",
+      "description": "শিক্ষার্থীর আরবি নামের যাচাই অবস্থা",
+      "enum": ["empty", "ai_suggested", "verified", "manual"],
+      "enumColors": ["gray", "yellow", "green", "blue"],
+      "default": "empty"
+    },
+    "father_name_bn": {
+      "type": "string",
+      "description": "পিতার নাম (বাংলা)"
+    },
+    "father_name_en": {
+      "type": "string",
+      "description": "পিতার নাম (ইংরেজি)"
+    },
+    "father_name_ar": {
+      "type": "string",
+      "description": "পিতার নাম (আরবি)"
+    },
+    "father_name_ar_status": {
+      "type": "string",
+      "description": "পিতার আরবি নামের যাচাই অবস্থা",
+      "enum": ["empty", "ai_suggested", "verified", "manual"],
+      "enumColors": ["gray", "yellow", "green", "blue"],
+      "default": "empty"
+    },
+    "mother_name_bn": {
+      "type": "string",
+      "description": "মাতার নাম (বাংলা)"
+    },
+    "mother_name_en": {
+      "type": "string",
+      "description": "মাতার নাম (ইংরেজি)"
+    },
+    "mother_name_ar": {
+      "type": "string",
+      "description": "মাতার নাম (আরবি)"
+    },
+    "mother_name_ar_status": {
+      "type": "string",
+      "description": "মাতার আরবি নামের যাচাই অবস্থা",
+      "enum": ["empty", "ai_suggested", "verified", "manual"],
+      "enumColors": ["gray", "yellow", "green", "blue"],
+      "default": "empty"
+    },
+    "village": {
+      "type": "string",
+      "description": "গ্রাম"
+    },
+    "post_office": {
+      "type": "string",
+      "description": "ডাকঘর"
+    },
+    "upazila": {
+      "type": "string",
+      "description": "উপজেলা"
+    },
+    "district": {
+      "type": "string",
+      "description": "জেলা"
+    },
+    "division": {
+      "type": "string",
+      "description": "বিভাগ",
+      "enum": [
+        "ঢাকা",
+        "চট্টগ্রাম",
+        "রাজশাহী",
+        "খুলনা",
+        "বরিশাল",
+        "সিলেট",
+        "রংপুর",
+        "ময়মনসিংহ"
+      ]
+    },
+    "class_name": {
+      "type": "string",
+      "description": "জামাতের নাম"
+    },
+    "monthly_fee": {
+      "type": "number",
+      "description": "নির্ধারিত মাসিক ফি (টাকা)",
+      "default": 0
+    },
+    "parent_phone": {
+      "type": "string",
+      "description": "অভিভাবকের ফোন নম্বর"
+    },
+    "residential_status": {
+      "type": "boolean",
+      "description": "আবাসিক কিনা",
+      "default": false
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ভর্তির সময়"
+    }
+  },
+  "required": [
+    "organization_id",
+    "name",
+    "class_name"
+  ],
+  "rls": {
+    "read": { "user_condition": { "role": "admin" } },
+    "create": { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}

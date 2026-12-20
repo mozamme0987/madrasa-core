@@ -1,0 +1,69 @@
+{
+  "name": "HifzRecords",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations রেকর্ডের আইডি"
+    },
+    "student_id": {
+      "type": "string",
+      "description": "Students রেকর্ডের আইডি"
+    },
+    "para_number": {
+      "type": "number",
+      "description": "পাড়া নম্বর (১-৩০)",
+      "minimum": 1,
+      "maximum": 30
+    },
+    "surah_name": {
+      "type": "string",
+      "description": "সূরার নাম"
+    },
+    "status": {
+      "type": "string",
+      "description": "মুখস্থের অবস্থা",
+      "enum": [
+        "memorized",
+        "needs_revision"
+      ],
+      "enumColors": [
+        "green",
+        "yellow"
+      ],
+      "default": "memorized"
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "রেকর্ড করার সময়"
+    }
+  },
+  "required": [
+    "organization_id",
+    "student_id",
+    "para_number"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "name": "FeeRecords",
+  "type": "object",
+  "properties": {
+    "organization_id": {
+      "type": "string",
+      "description": "Organizations রেকর্ডের আইডি"
+    },
+    "student_id": {
+      "type": "string",
+      "description": "Students রেকর্ডের আইডি"
+    },
+    "category_id": {
+      "type": "string",
+      "description": "FeeCategories রেকর্ডের আইডি"
+    },
+    "amount": {
+      "type": "number",
+      "description": "ফি এর পরিমাণ (টাকা)"
+    },
+    "status": {
+      "type": "string",
+      "description": "পরিশোধের অবস্থা",
+      "enum": [
+        "paid",
+        "due"
+      ],
+      "enumColors": [
+        "green",
+        "yellow"
+      ],
+      "default": "due"
+    },
+    "month": {
+      "type": "string",
+      "description": "মাস (YYYY-MM)"
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "রেকর্ড করার সময়"
+    }
+  },
+  "required": [
+    "organization_id",
+    "student_id",
+    "category_id",
+    "amount",
+    "month"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
