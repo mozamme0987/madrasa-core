@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   AlertCircle,
   ArrowLeft,
@@ -32,7 +31,7 @@ function ImportStudentsRoute() {
 }
 
 function ImportStudentsPage() {
-  const bulkImport = useServerFn(importStudentsBulk);
+  const bulkImport = importStudentsBulk;
   const fileInputRef = useRef(null);
 
   const [fileName, setFileName] = useState("");

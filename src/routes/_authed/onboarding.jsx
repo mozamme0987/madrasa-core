@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { FORBIDDEN_TEXT } from "@/components/RequireAdmin";
@@ -52,11 +51,11 @@ function OnboardingPage() {
   const router = useRouter();
   const navigate = useNavigate();
 
-  const loadData = useServerFn(getOnboardingData);
-  const createOrg = useServerFn(createOrganization);
-  const updateOrg = useServerFn(updateOrganization);
-  const saveCategories = useServerFn(saveFeeCategories);
-  const addStudents = useServerFn(addOnboardingStudents);
+  const loadData = getOnboardingData;
+  const createOrg = createOrganization;
+  const updateOrg = updateOrganization;
+  const saveCategories = saveFeeCategories;
+  const addStudents = addOnboardingStudents;
 
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true);

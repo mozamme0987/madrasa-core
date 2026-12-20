@@ -1,342 +1,432 @@
-import { createServerFn } from "@tanstack/react-start";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { z } from "zod";
-import { requireUser } from "@/lib/auth-middleware";
+import { waitForCurrentUser } from "@/lib/AuthContext";
+import { ensureFirebase } from "@/lib/firebase";
 
 const DEFAULT_CATEGORIES = ["আবাসিক", "খাবার", "দান", "বৃত্তি"];
 export const FORBIDDEN_MESSAGE = "এই পেজে আপনার অনুমতি নেই";
 
-const asArray = (result) => (Array.isArray(result) ? result : (result?.items ?? []));
+const unwrap = (arg) =>
+  arg && typeof arg === "object" && Object.prototype.hasOwnProperty.call(arg, "data")
+    ? arg.data
+    : arg;
 
 function forbiddenError() {
   return Object.assign(new Error(FORBIDDEN_MESSAGE), { status: 403, code: "FORBIDDEN" });
 }
 
-const normalizeEmail = (email) => String(email ?? "").trim().toLowerCase();
+function normalizeEmail(email) {
+  return String(email ?? "").trim().toLowerCase();
+}
 
-async function findMembershipByEmail(serviceRole, email) {
-  const raw = String(email ?? "").trim();
-  const lower = normalizeEmail(raw);
-  if (!lower) return null;
+function withId(snap) {
+  if (!snap || !snap.exists()) return null;
+  const data = snap.data() || {};
+  return {
+    id: snap.id,
+    ...data,
+    created_date: data.created_date || data.created_at || "",
+  };
+}
 
-  const lowerMatches = asArray(
-    await serviceRole.entities.Memberships.filter({ user_email: lower })
+function docsToArray(snapshot) {
+  return snapshot.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      ...data,
+      created_date: data.created_date || data.created_at || "",
+    };
+  });
+}
+
+function sortByDateDesc(items, field = "created_at") {
+  return [...items].sort((a, b) => {
+    const da = new Date(a[field] || a.created_date || a.created_at || 0).getTime();
+    const db = new Date(b[field] || b.created_date || b.created_at || 0).getTime();
+    return db - da;
+  });
+}
+
+function sortByNameAsc(items) {
+  return [...items].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), "bn")
   );
-  if (lowerMatches[0]) return lowerMatches[0];
-
-  if (raw !== lower) {
-    const rawMatches = asArray(
-      await serviceRole.entities.Memberships.filter({ user_email: raw })
-    );
-    if (rawMatches[0]) return rawMatches[0];
-  }
-  return null;
 }
 
-async function getScopedRecord(entityApi, id, organizationId) {
-  let record = null;
+async function commitOperations(db, operations) {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = operations.slice(i, i + CHUNK_SIZE);
+    for (const op of slice) {
+      if (op.type === "set") batch.set(op.ref, op.data);
+      else if (op.type === "update") batch.update(op.ref, op.data);
+      else if (op.type === "delete") batch.delete(op.ref);
+    }
+    await batch.commit();
+  }
+}
+
+async function requireUser() {
+  ensureFirebase();
+  const user = await waitForCurrentUser();
+  if (!user || !user.email) {
+    throw Object.assign(new Error("আপনার লগইনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার লগইন করুন।"), {
+      status: 401,
+    });
+  }
+  return user;
+}
+
+async function getMemberContext(db, email) {
+  const emailLower = normalizeEmail(email);
+  if (!emailLower) return { organization: null, role: null, membership: null };
+
+  let membershipSnap = null;
   try {
-    record = await entityApi.get(id);
+    membershipSnap = await getDoc(doc(db, "memberships", emailLower));
   } catch {
-    return null;
+    return { organization: null, role: null, membership: null };
   }
-  if (!record || record.organization_id !== organizationId) {
-    return null;
+  if (!membershipSnap.exists()) {
+    return { organization: null, role: null, membership: null };
   }
-  return record;
-}
-
-async function getMemberContext(serviceRole, email) {
-  const membership = await findMembershipByEmail(serviceRole, email);
-  if (!membership) return { organization: null, role: null, membership: null };
+  const membership = withId(membershipSnap);
 
   let organization = null;
   try {
-    organization = await serviceRole.entities.Organizations.get(membership.organization_id);
+    const orgSnap = await getDoc(doc(db, "organizations", membership.organization_id));
+    organization = withId(orgSnap);
   } catch {
     organization = null;
   }
   return { organization, role: membership.role, membership };
 }
 
-async function requireMemberOrg(serviceRole, email) {
-  const ctx = await getMemberContext(serviceRole, email);
+async function requireMemberOrg(db, email) {
+  const ctx = await getMemberContext(db, email);
   if (!ctx.organization || !ctx.membership) {
     throw new Error("প্রথমে আপনার প্রতিষ্ঠান তৈরি করুন।");
   }
   return ctx;
 }
 
-async function requireAdminOrg(serviceRole, email) {
-  const ctx = await requireMemberOrg(serviceRole, email);
+async function requireAdminOrg(db, email) {
+  const ctx = await requireMemberOrg(db, email);
   if (ctx.role !== "admin") {
     throw forbiddenError();
   }
   return ctx;
 }
 
-// The signed-in user's madrasa (organization) and their role from Memberships.
-export const getMyOrganization = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization, role } = await getMemberContext(serviceRole, context.user.email);
-    return { organization, role };
-  });
+async function getScopedDoc(db, collectionName, id, organizationId) {
+  try {
+    const snap = await getDoc(doc(db, collectionName, id));
+    if (!snap.exists()) return null;
+    const record = withId(snap);
+    if (!record || record.organization_id !== organizationId) return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+async function queryByOrg(db, collectionName, orgId, extraWhere = []) {
+  const constraints = [where("organization_id", "==", orgId), ...extraWhere];
+  const snap = await getDocs(query(collection(db, collectionName), ...constraints));
+  return docsToArray(snap);
+}
+
+// The signed-in user's madrasa (organization) and their role from memberships.
+export async function getMyOrganization() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization, role } = await getMemberContext(db, user.email);
+  return { organization, role };
+}
 
 // Loads organization, fee categories, and students for the 3-step onboarding wizard.
-export const getOnboardingData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization, role } = await getMemberContext(serviceRole, context.user.email);
-    if (!organization) {
-      return { organization: null, role: null, categories: [], students: [] };
-    }
-    if (role !== "admin") {
-      throw forbiddenError();
-    }
-    const [categoriesRes, studentsRes] = await Promise.all([
-      serviceRole.entities.FeeCategories.filter({ organization_id: organization.id }, { limit: 100 }),
-      serviceRole.entities.Students.filter({ organization_id: organization.id }, { sort: "-created_date", limit: 200 }),
-    ]);
-    return {
-      organization,
-      role,
-      categories: asArray(categoriesRes),
-      students: asArray(studentsRes),
-    };
-  });
+export async function getOnboardingData() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization, role } = await getMemberContext(db, user.email);
+  if (!organization) {
+    return { organization: null, role: null, categories: [], students: [] };
+  }
+  if (role !== "admin") {
+    throw forbiddenError();
+  }
+  const [categories, students] = await Promise.all([
+    queryByOrg(db, "feeCategories", organization.id),
+    queryByOrg(db, "students", organization.id),
+  ]);
+  return {
+    organization,
+    role,
+    categories,
+    students: sortByDateDesc(students),
+  };
+}
+
+const orgSchema = z.object({
+  name: z.string().min(2).max(120),
+  address: z.string().max(300).optional(),
+  phone: z.string().max(40).optional(),
+});
 
 // Registration step two: creates the madrasa, makes the caller its admin,
 // seeds the usual fee categories and links the user to the organization.
-export const createOrganization = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      name: z.string().min(2).max(120),
-      address: z.string().max(300).optional(),
-      phone: z.string().max(40).optional(),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const userEmail = normalizeEmail(context.user.email);
-    const existing = await findMembershipByEmail(serviceRole, context.user.email);
-    if (existing) {
-      throw new Error("আপনার একটি প্রতিষ্ঠান ইতিমধ্যে নিবন্ধিত আছে।");
-    }
+export async function createOrganization(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = orgSchema.parse(unwrap(rawInput));
+  const userEmail = normalizeEmail(user.email);
 
-    const now = new Date().toISOString();
-    const organization = await serviceRole.entities.Organizations.create({
-      name: data.name.trim(),
-      address: (data.address || "").trim(),
-      phone: (data.phone || "").trim(),
-      owner_email: userEmail,
-      created_at: now,
-    });
+  const existing = await getMemberContext(db, userEmail);
+  if (existing.membership) {
+    throw new Error("আপনার একটি প্রতিষ্ঠান ইতিমধ্যে নিবন্ধিত আছে।");
+  }
 
-    await serviceRole.entities.Memberships.create({
-      user_email: userEmail,
-      organization_id: organization.id,
-      role: "admin",
-      created_at: now,
-    });
+  const now = new Date().toISOString();
+  const orgRef = doc(collection(db, "organizations"));
+  const orgPayload = {
+    name: data.name.trim(),
+    address: (data.address || "").trim(),
+    phone: (data.phone || "").trim(),
+    owner_uid: user.uid,
+    owner_email: userEmail,
+    ai_provider: "openai",
+    created_at: now,
+  };
+  await setDoc(orgRef, orgPayload);
 
-    await serviceRole.entities.FeeCategories.bulkCreate(
-      DEFAULT_CATEGORIES.map((name) => ({
-        organization_id: organization.id,
+  await setDoc(doc(db, "memberships", userEmail), {
+    user_email: userEmail,
+    organization_id: orgRef.id,
+    role: "admin",
+    created_at: now,
+  });
+
+  await commitOperations(
+    db,
+    DEFAULT_CATEGORIES.map((name) => ({
+      type: "set",
+      ref: doc(collection(db, "feeCategories")),
+      data: {
+        organization_id: orgRef.id,
         name,
         default_amount: 0,
-      }))
-    );
+      },
+    }))
+  );
 
-    await serviceRole.entities.User.update(context.user.id, {
-      organization_id: organization.id,
-    });
+  await setDoc(
+    doc(db, "users", user.uid),
+    {
+      email: userEmail,
+      organization_id: orgRef.id,
+      onboarding_tour_completed: false,
+      created_at: now,
+    },
+    { merge: true }
+  );
 
-    return { organization, role: "admin" };
-  });
+  return { organization: { id: orgRef.id, ...orgPayload }, role: "admin" };
+}
 
 // Admin-only: updates organization details.
-export const updateOrganization = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      name: z.string().min(2).max(120),
-      address: z.string().max(300).optional(),
-      phone: z.string().max(40).optional(),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const updated = await serviceRole.entities.Organizations.update(organization.id, {
-      name: data.name.trim(),
-      address: (data.address || "").trim(),
-      phone: (data.phone || "").trim(),
-    });
-    return { organization: updated };
-  });
+export async function updateOrganization(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = orgSchema.parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+
+  const updates = {
+    name: data.name.trim(),
+    address: (data.address || "").trim(),
+    phone: (data.phone || "").trim(),
+  };
+  await updateDoc(doc(db, "organizations", organization.id), updates);
+  return { organization: { ...organization, ...updates } };
+}
+
+const saveFeeCategoriesSchema = z.object({
+  categories: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        name: z.string().min(1).max(80),
+        default_amount: z.number().min(0).max(10000000),
+      })
+    )
+    .min(1)
+    .max(50),
+});
 
 // Admin-only: syncs fee categories (update existing, create new, remove deleted).
-export const saveFeeCategories = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      categories: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            name: z.string().min(1).max(80),
-            default_amount: z.number().min(0).max(10000000),
-          })
-        )
-        .min(1)
-        .max(50),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+export async function saveFeeCategories(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = saveFeeCategoriesSchema.parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const existing = asArray(
-      await serviceRole.entities.FeeCategories.filter({ organization_id: organization.id }, { limit: 200 })
-    );
-    const existingIds = new Set(existing.map((c) => c.id));
-    const keepIds = new Set();
+  const existing = await queryByOrg(db, "feeCategories", organization.id);
+  const existingIds = new Set(existing.map((c) => c.id));
+  const keepIds = new Set();
+  const ops = [];
 
-    const toCreate = [];
-    for (const item of data.categories) {
-      const name = item.name.trim();
-      const defaultAmount = Number.isFinite(item.default_amount) ? Math.max(0, item.default_amount) : 0;
-      if (!name) continue;
-      if (item.id && existingIds.has(item.id)) {
-        keepIds.add(item.id);
-        await serviceRole.entities.FeeCategories.update(item.id, {
-          name,
-          default_amount: defaultAmount,
-        });
-      } else {
-        toCreate.push({
+  for (const item of data.categories) {
+    const name = item.name.trim();
+    const defaultAmount = Number.isFinite(item.default_amount)
+      ? Math.max(0, item.default_amount)
+      : 0;
+    if (!name) continue;
+    if (item.id && existingIds.has(item.id)) {
+      keepIds.add(item.id);
+      ops.push({
+        type: "update",
+        ref: doc(db, "feeCategories", item.id),
+        data: { name, default_amount: defaultAmount },
+      });
+    } else {
+      ops.push({
+        type: "set",
+        ref: doc(collection(db, "feeCategories")),
+        data: {
           organization_id: organization.id,
           name,
           default_amount: defaultAmount,
-        });
-      }
+        },
+      });
     }
+  }
 
-    if (toCreate.length > 0) {
-      await serviceRole.entities.FeeCategories.bulkCreate(toCreate);
+  for (const old of existing) {
+    if (!keepIds.has(old.id)) {
+      ops.push({ type: "delete", ref: doc(db, "feeCategories", old.id) });
     }
+  }
 
-    for (const old of existing) {
-      if (!keepIds.has(old.id)) {
-        await serviceRole.entities.FeeCategories.delete(old.id);
-      }
-    }
-
-    const refreshed = asArray(
-      await serviceRole.entities.FeeCategories.filter({ organization_id: organization.id }, { limit: 200 })
-    );
-    return { categories: refreshed };
-  });
+  await commitOperations(db, ops);
+  const refreshed = await queryByOrg(db, "feeCategories", organization.id);
+  return { categories: refreshed };
+}
 
 const arabicStatusEnum = z.enum(["empty", "ai_suggested", "verified", "manual"]);
 
-const cleanArabicStatus = (value, status) => {
+function cleanArabicStatus(value, status) {
   if (!String(value ?? "").trim()) return "empty";
   if (["ai_suggested", "verified", "manual"].includes(status)) return status;
   return "manual";
-};
+}
+
+const studentFieldsSchema = z.object({
+  name: z.string().min(1).max(120),
+  name_en: z.string().max(120).optional(),
+  name_ar: z.string().max(160).optional(),
+  name_ar_status: arabicStatusEnum.optional(),
+  father_name_bn: z.string().max(120).optional(),
+  father_name_en: z.string().max(120).optional(),
+  father_name_ar: z.string().max(160).optional(),
+  father_name_ar_status: arabicStatusEnum.optional(),
+  mother_name_bn: z.string().max(120).optional(),
+  mother_name_en: z.string().max(120).optional(),
+  mother_name_ar: z.string().max(160).optional(),
+  mother_name_ar_status: arabicStatusEnum.optional(),
+  dakhila_number: z.string().max(60).optional(),
+  roll_number: z.string().max(40).optional(),
+  birth_reg_number: z.string().max(20).optional(),
+  nid_number: z.string().max(20).optional(),
+  village: z.string().max(120).optional(),
+  post_office: z.string().max(120).optional(),
+  upazila: z.string().max(120).optional(),
+  district: z.string().max(120).optional(),
+  division: z.string().max(60).optional(),
+  monthly_fee: z.number().min(0).max(10000000).optional(),
+  class_name: z.string().min(1).max(160),
+  parent_phone: z.string().max(40).optional(),
+  residential_status: z.boolean().optional(),
+});
+
+function buildStudentPayload(s) {
+  const nameAr = (s.name_ar || "").trim();
+  const fatherAr = (s.father_name_ar || "").trim();
+  const motherAr = (s.mother_name_ar || "").trim();
+  return {
+    name: s.name.trim(),
+    name_en: (s.name_en || "").trim(),
+    name_ar: nameAr,
+    name_ar_status: cleanArabicStatus(nameAr, s.name_ar_status),
+    father_name_bn: (s.father_name_bn || "").trim(),
+    father_name_en: (s.father_name_en || "").trim(),
+    father_name_ar: fatherAr,
+    father_name_ar_status: cleanArabicStatus(fatherAr, s.father_name_ar_status),
+    mother_name_bn: (s.mother_name_bn || "").trim(),
+    mother_name_en: (s.mother_name_en || "").trim(),
+    mother_name_ar: motherAr,
+    mother_name_ar_status: cleanArabicStatus(motherAr, s.mother_name_ar_status),
+    dakhila_number: (s.dakhila_number || "").trim(),
+    roll_number: (s.roll_number || "").trim(),
+    birth_reg_number: (s.birth_reg_number || "").trim(),
+    nid_number: (s.nid_number || "").trim(),
+    village: (s.village || "").trim(),
+    post_office: (s.post_office || "").trim(),
+    upazila: (s.upazila || "").trim(),
+    district: (s.district || "").trim(),
+    division: (s.division || "").trim(),
+    monthly_fee: Number.isFinite(Number(s.monthly_fee)) ? Math.max(0, Number(s.monthly_fee)) : 0,
+    class_name: s.class_name.trim(),
+    parent_phone: (s.parent_phone || "").trim(),
+    residential_status: Boolean(s.residential_status),
+  };
+}
 
 // Admin-only: adds one or more students to the caller's organization.
-export const addOnboardingStudents = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      students: z
-        .array(
-          z.object({
-            name: z.string().min(1).max(120),
-            name_en: z.string().max(120).optional(),
-            name_ar: z.string().max(160).optional(),
-            name_ar_status: arabicStatusEnum.optional(),
-            father_name_bn: z.string().max(120).optional(),
-            father_name_en: z.string().max(120).optional(),
-            father_name_ar: z.string().max(160).optional(),
-            father_name_ar_status: arabicStatusEnum.optional(),
-            mother_name_bn: z.string().max(120).optional(),
-            mother_name_en: z.string().max(120).optional(),
-            mother_name_ar: z.string().max(160).optional(),
-            mother_name_ar_status: arabicStatusEnum.optional(),
-            dakhila_number: z.string().max(60).optional(),
-            roll_number: z.string().max(40).optional(),
-            birth_reg_number: z.string().max(20).optional(),
-            nid_number: z.string().max(20).optional(),
-            village: z.string().max(120).optional(),
-            post_office: z.string().max(120).optional(),
-            upazila: z.string().max(120).optional(),
-            district: z.string().max(120).optional(),
-            division: z.string().max(60).optional(),
-            monthly_fee: z.number().min(0).max(10000000).optional(),
-            class_name: z.string().min(1).max(160),
-            parent_phone: z.string().max(40).optional(),
-            residential_status: z.boolean().optional(),
-          })
-        )
-        .min(1)
-        .max(500),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+export async function addOnboardingStudents(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ students: z.array(studentFieldsSchema).min(1).max(500) }).parse(
+    unwrap(rawInput)
+  );
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const now = new Date().toISOString();
-    const records = data.students.map((s) => {
-      const nameAr = (s.name_ar || "").trim();
-      const fatherAr = (s.father_name_ar || "").trim();
-      const motherAr = (s.mother_name_ar || "").trim();
-      return {
-        organization_id: organization.id,
-        name: s.name.trim(),
-        name_en: (s.name_en || "").trim(),
-        name_ar: nameAr,
-        name_ar_status: cleanArabicStatus(nameAr, s.name_ar_status),
-        father_name_bn: (s.father_name_bn || "").trim(),
-        father_name_en: (s.father_name_en || "").trim(),
-        father_name_ar: fatherAr,
-        father_name_ar_status: cleanArabicStatus(fatherAr, s.father_name_ar_status),
-        mother_name_bn: (s.mother_name_bn || "").trim(),
-        mother_name_en: (s.mother_name_en || "").trim(),
-        mother_name_ar: motherAr,
-        mother_name_ar_status: cleanArabicStatus(motherAr, s.mother_name_ar_status),
-        dakhila_number: (s.dakhila_number || "").trim(),
-        roll_number: (s.roll_number || "").trim(),
-        birth_reg_number: (s.birth_reg_number || "").trim(),
-        nid_number: (s.nid_number || "").trim(),
-        village: (s.village || "").trim(),
-        post_office: (s.post_office || "").trim(),
-        upazila: (s.upazila || "").trim(),
-        district: (s.district || "").trim(),
-        division: (s.division || "").trim(),
-        monthly_fee: Number.isFinite(Number(s.monthly_fee)) ? Math.max(0, Number(s.monthly_fee)) : 0,
-        class_name: s.class_name.trim(),
-        parent_phone: (s.parent_phone || "").trim(),
-        residential_status: Boolean(s.residential_status),
-        created_at: now,
-      };
-    });
-
-    const created = asArray(await serviceRole.entities.Students.bulkCreate(records));
-    return { created, count: created.length || records.length };
+  const now = new Date().toISOString();
+  const created = [];
+  const ops = data.students.map((s) => {
+    const newRef = doc(collection(db, "students"));
+    const record = {
+      organization_id: organization.id,
+      ...buildStudentPayload(s),
+      created_at: now,
+    };
+    created.push({ id: newRef.id, ...record });
+    return { type: "set", ref: newRef, data: record };
   });
 
+  await commitOperations(db, ops);
+  return { created, count: created.length };
+}
+
 // Admin-only: bulk CSV import with per-row validation and partial failure reporting.
-export const importStudentsBulk = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function importStudentsBulk(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       students: z
         .array(
           z.object({
@@ -349,349 +439,257 @@ export const importStudentsBulk = createServerFn({ method: "POST" })
         .min(1)
         .max(1000),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const now = new Date().toISOString();
-    const validRecords = [];
-    let failed = 0;
+  const now = new Date().toISOString();
+  const ops = [];
+  let failed = 0;
 
-    for (const row of data.students) {
-      const name = String(row.name ?? "").trim();
-      const className = String(row.class_name ?? "").trim();
-      if (!name || !className || name.length > 120 || className.length > 80) {
-        failed += 1;
-        continue;
-      }
-      validRecords.push({
+  for (const row of data.students) {
+    const name = String(row.name ?? "").trim();
+    const className = String(row.class_name ?? "").trim();
+    if (!name || !className || name.length > 120 || className.length > 160) {
+      failed += 1;
+      continue;
+    }
+    ops.push({
+      type: "set",
+      ref: doc(collection(db, "students")),
+      data: {
         organization_id: organization.id,
         name,
         class_name: className,
         parent_phone: String(row.parent_phone ?? "").trim().slice(0, 40),
         residential_status: Boolean(row.residential_status),
+        monthly_fee: 0,
+        name_ar_status: "empty",
+        father_name_ar_status: "empty",
+        mother_name_ar_status: "empty",
         created_at: now,
-      });
-    }
+      },
+    });
+  }
 
-    let succeeded = 0;
-    if (validRecords.length > 0) {
-      try {
-        const created = asArray(await serviceRole.entities.Students.bulkCreate(validRecords));
-        succeeded = created.length || validRecords.length;
-        if (succeeded < validRecords.length) {
-          failed += validRecords.length - succeeded;
-        }
-      } catch {
-        for (const record of validRecords) {
-          try {
-            await serviceRole.entities.Students.create(record);
-            succeeded += 1;
-          } catch {
-            failed += 1;
-          }
+  let succeeded = 0;
+  if (ops.length > 0) {
+    try {
+      await commitOperations(db, ops);
+      succeeded = ops.length;
+    } catch {
+      for (const op of ops) {
+        try {
+          await setDoc(op.ref, op.data);
+          succeeded += 1;
+        } catch {
+          failed += 1;
         }
       }
     }
+  }
 
-    return { succeeded, failed };
-  });
+  return { succeeded, failed };
+}
 
 // Dashboard data scoped by Membership organization_id. Fee data returned only for admins.
-export const getDashboardData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .validator(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization, role } = await getMemberContext(serviceRole, context.user.email);
-    if (!organization) {
-      return {
-        organization: null,
-        role: null,
-        studentCount: 0,
-        collected: 0,
-        due: 0,
-        dueCount: 0,
-        memorized: 0,
-        hifzAvgPercent: 0,
-        recentFees: [],
-        recentHifz: [],
-      };
+export async function getDashboardData(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }).parse(unwrap(rawInput));
+  const { organization, role } = await getMemberContext(db, user.email);
+
+  if (!organization) {
+    return {
+      organization: null,
+      role: null,
+      studentCount: 0,
+      collected: 0,
+      due: 0,
+      dueCount: 0,
+      memorized: 0,
+      hifzAvgPercent: 0,
+      recentFees: [],
+      recentHifz: [],
+    };
+  }
+
+  const orgId = organization.id;
+  const [students, allHifzRaw] = await Promise.all([
+    queryByOrg(db, "students", orgId),
+    queryByOrg(db, "hifzRecords", orgId),
+  ]);
+
+  const names = new Map(students.map((s) => [s.id, s.name]));
+  const allHifz = sortByDateDesc(allHifzRaw, "recorded_at");
+
+  const latestByStudentPara = new Map();
+  for (const rec of allHifz) {
+    const para = Number(rec.para_number);
+    if (!rec.student_id || para < 1 || para > 30) continue;
+    const key = `${rec.student_id}:${para}`;
+    if (!latestByStudentPara.has(key)) {
+      latestByStudentPara.set(key, rec.status);
     }
+  }
 
-    const orgId = organization.id;
-    const [studentsResult, allHifzResult] = await Promise.all([
-      serviceRole.entities.Students.filter({ organization_id: orgId }, { limit: 1000 }),
-      serviceRole.entities.HifzRecords.filter(
-        { organization_id: orgId },
-        { sort: "-recorded_at", limit: 2000 }
-      ),
-    ]);
+  let totalMemorizedParas = 0;
+  for (const status of latestByStudentPara.values()) {
+    if (status === "memorized") totalMemorizedParas += 1;
+  }
 
-    const students = asArray(studentsResult);
-    const names = new Map(students.map((s) => [s.id, s.name]));
-    const allHifz = asArray(allHifzResult).sort((a, b) => {
-      const da = new Date(a.recorded_at || a.created_date || 0).getTime();
-      const db = new Date(b.recorded_at || b.created_date || 0).getTime();
-      return db - da;
-    });
+  const hifzAvgPercent =
+    students.length > 0
+      ? Math.min(100, Math.round((totalMemorizedParas / (students.length * 30)) * 100))
+      : 0;
 
-    // Latest status per student+para to compute true average para completion %
-    const latestByStudentPara = new Map();
-    for (const rec of allHifz) {
-      const para = Number(rec.para_number);
-      if (!rec.student_id || para < 1 || para > 30) continue;
-      const key = `${rec.student_id}:${para}`;
-      if (!latestByStudentPara.has(key)) {
-        latestByStudentPara.set(key, rec.status);
-      }
-    }
+  const recentHifz = allHifz.slice(0, 5).map((record) => ({
+    id: record.id,
+    studentName: names.get(record.student_id) || "শিক্ষার্থী",
+    para_number: record.para_number,
+    surah_name: record.surah_name,
+    status: record.status,
+  }));
 
-    let totalMemorizedParas = 0;
-    for (const status of latestByStudentPara.values()) {
-      if (status === "memorized") totalMemorizedParas += 1;
-    }
-
-    const hifzAvgPercent =
-      students.length > 0
-        ? Math.min(100, Math.round((totalMemorizedParas / (students.length * 30)) * 100))
-        : 0;
-
-    const recentHifz = allHifz.slice(0, 5).map((record) => ({
-      id: record.id,
-      studentName: names.get(record.student_id) || "শিক্ষার্থী",
-      para_number: record.para_number,
-      surah_name: record.surah_name,
-      status: record.status,
-    }));
-
-    if (role !== "admin") {
-      return {
-        organization,
-        role,
-        studentCount: students.length,
-        collected: 0,
-        due: 0,
-        dueCount: 0,
-        memorized: totalMemorizedParas,
-        hifzAvgPercent,
-        recentFees: [],
-        recentHifz,
-      };
-    }
-
-    const [monthFeesResult, recentFeesResult, categoriesResult] = await Promise.all([
-      serviceRole.entities.FeeRecords.filter(
-        { organization_id: orgId, month: data.month },
-        { sort: "-created_date", limit: 500 }
-      ),
-      serviceRole.entities.FeeRecords.filter(
-        { organization_id: orgId },
-        { sort: "-created_date", limit: 5 }
-      ),
-      serviceRole.entities.FeeCategories.filter({ organization_id: orgId }, { limit: 100 }),
-    ]);
-
-    const categoryNames = new Map(asArray(categoriesResult).map((c) => [c.id, c.name]));
-    const monthFees = asArray(monthFeesResult);
-    const collected = monthFees
-      .filter((r) => r.status === "paid")
-      .reduce((sum, r) => sum + Number(r.amount || 0), 0);
-    const dueRecords = monthFees.filter((r) => r.status === "due");
-    const due = dueRecords.reduce((sum, r) => sum + Number(r.amount || 0), 0);
-
+  if (role !== "admin") {
     return {
       organization,
       role,
       studentCount: students.length,
-      collected,
-      due,
-      dueCount: dueRecords.length,
+      collected: 0,
+      due: 0,
+      dueCount: 0,
       memorized: totalMemorizedParas,
       hifzAvgPercent,
-      recentFees: asArray(recentFeesResult).map((record) => ({
-        id: record.id,
-        studentName: names.get(record.student_id) || "শিক্ষার্থী",
-        categoryName: categoryNames.get(record.category_id) || "ফি",
-        amount: record.amount,
-        month: record.month,
-        status: record.status,
-      })),
+      recentFees: [],
       recentHifz,
     };
-  });
+  }
 
-// Read-only for teachers, full access (with add/create via addOnboardingStudents) for admins.
-export const listStudents = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization, role } = await getMemberContext(serviceRole, context.user.email);
-    if (!organization) return { students: [], role: null };
-    const result = await serviceRole.entities.Students.filter(
-      { organization_id: organization.id },
-      { sort: "-created_date", limit: 1000 }
-    );
-    return { students: asArray(result), role };
-  });
+  const [allFeesRaw, categories] = await Promise.all([
+    queryByOrg(db, "feeRecords", orgId),
+    queryByOrg(db, "feeCategories", orgId),
+  ]);
+
+  const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+  const allFees = sortByDateDesc(allFeesRaw, "recorded_at");
+  const monthFees = allFees.filter((r) => r.month === data.month);
+  const collected = monthFees
+    .filter((r) => r.status === "paid")
+    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const dueRecords = monthFees.filter((r) => r.status === "due");
+  const due = dueRecords.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+
+  return {
+    organization,
+    role,
+    studentCount: students.length,
+    collected,
+    due,
+    dueCount: dueRecords.length,
+    memorized: totalMemorizedParas,
+    hifzAvgPercent,
+    recentFees: allFees.slice(0, 5).map((record) => ({
+      id: record.id,
+      studentName: names.get(record.student_id) || "শিক্ষার্থী",
+      categoryName: categoryNames.get(record.category_id) || "ফি",
+      amount: record.amount,
+      month: record.month,
+      status: record.status,
+    })),
+    recentHifz,
+  };
+}
+
+// Read-only for teachers, full access for admins.
+export async function listStudents() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization, role } = await getMemberContext(db, user.email);
+  if (!organization) return { students: [], role: null };
+  const students = await queryByOrg(db, "students", organization.id);
+  return { students: sortByDateDesc(students), role };
+}
 
 // Admin-only: fetch a single student belonging to the caller's organization.
-export const getStudentById = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+export async function getStudentById(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    let student = null;
-    try {
-      student = await serviceRole.entities.Students.get(data.id);
-    } catch {
-      student = null;
-    }
-    if (!student || student.organization_id !== organization.id) {
-      throw new Error("শিক্ষার্থী পাওয়া যায়নি।");
-    }
-    return { student };
-  });
+  const student = await getScopedDoc(db, "students", data.id, organization.id);
+  if (!student) {
+    throw new Error("শিক্ষার্থী পাওয়া যায়নি।");
+  }
+  return { student };
+}
 
 // Admin-only: update a student belonging to the caller's organization.
-export const updateStudent = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      id: z.string().min(1),
-      name: z.string().min(1).max(120),
-      name_en: z.string().max(120).optional(),
-      name_ar: z.string().max(160).optional(),
-      name_ar_status: arabicStatusEnum.optional(),
-      father_name_bn: z.string().max(120).optional(),
-      father_name_en: z.string().max(120).optional(),
-      father_name_ar: z.string().max(160).optional(),
-      father_name_ar_status: arabicStatusEnum.optional(),
-      mother_name_bn: z.string().max(120).optional(),
-      mother_name_en: z.string().max(120).optional(),
-      mother_name_ar: z.string().max(160).optional(),
-      mother_name_ar_status: arabicStatusEnum.optional(),
-            dakhila_number: z.string().max(60).optional(),
-            roll_number: z.string().max(40).optional(),
-            birth_reg_number: z.string().max(20).optional(),
-            nid_number: z.string().max(20).optional(),
-            village: z.string().max(120).optional(),
-            post_office: z.string().max(120).optional(),
-            upazila: z.string().max(120).optional(),
-            district: z.string().max(120).optional(),
-            division: z.string().max(60).optional(),
-            monthly_fee: z.number().min(0).max(10000000).optional(),
-      class_name: z.string().min(1).max(160),
-      parent_phone: z.string().max(40).optional(),
-      residential_status: z.boolean().optional(),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+export async function updateStudent(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = studentFieldsSchema.extend({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const existing = await getScopedRecord(serviceRole.entities.Students, data.id, organization.id);
-    if (!existing) {
-      throw forbiddenError();
-    }
+  const existing = await getScopedDoc(db, "students", data.id, organization.id);
+  if (!existing) {
+    throw forbiddenError();
+  }
 
-    const nameAr = (data.name_ar || "").trim();
-    const fatherAr = (data.father_name_ar || "").trim();
-    const motherAr = (data.mother_name_ar || "").trim();
+  const updates = buildStudentPayload(data);
+  await updateDoc(doc(db, "students", data.id), updates);
+  return { student: { ...existing, ...updates } };
+}
 
-    const updated = await serviceRole.entities.Students.update(data.id, {
-      name: data.name.trim(),
-      name_en: (data.name_en || "").trim(),
-      name_ar: nameAr,
-      name_ar_status: cleanArabicStatus(nameAr, data.name_ar_status),
-      father_name_bn: (data.father_name_bn || "").trim(),
-      father_name_en: (data.father_name_en || "").trim(),
-      father_name_ar: fatherAr,
-      father_name_ar_status: cleanArabicStatus(fatherAr, data.father_name_ar_status),
-      mother_name_bn: (data.mother_name_bn || "").trim(),
-      mother_name_en: (data.mother_name_en || "").trim(),
-      mother_name_ar: motherAr,
-      mother_name_ar_status: cleanArabicStatus(motherAr, data.mother_name_ar_status),
-      dakhila_number: (data.dakhila_number || "").trim(),
-      roll_number: (data.roll_number || "").trim(),
-      birth_reg_number: (data.birth_reg_number || "").trim(),
-      nid_number: (data.nid_number || "").trim(),
-      village: (data.village || "").trim(),
-      post_office: (data.post_office || "").trim(),
-      upazila: (data.upazila || "").trim(),
-      district: (data.district || "").trim(),
-      division: (data.division || "").trim(),
-      monthly_fee: Number.isFinite(Number(data.monthly_fee)) ? Math.max(0, Number(data.monthly_fee)) : 0,
-      class_name: data.class_name.trim(),
-      parent_phone: (data.parent_phone || "").trim(),
-      residential_status: Boolean(data.residential_status),
-    });
-    return { student: updated };
-  });
+// Admin-only: delete a student belonging to the caller's organization (cascade children).
+export async function deleteStudent(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-// Admin-only: delete a student belonging to the caller's organization.
-export const deleteStudent = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+  const existing = await getScopedDoc(db, "students", data.id, organization.id);
+  if (!existing) {
+    throw forbiddenError();
+  }
 
-    const existing = await getScopedRecord(serviceRole.entities.Students, data.id, organization.id);
-    if (!existing) {
-      throw forbiddenError();
-    }
+  const [studentFees, studentHifz] = await Promise.all([
+    queryByOrg(db, "feeRecords", organization.id, [where("student_id", "==", data.id)]),
+    queryByOrg(db, "hifzRecords", organization.id, [where("student_id", "==", data.id)]),
+  ]);
 
-    // Cascade-delete scoped child records so no orphaned FeeRecords/HifzRecords remain
-    const [studentFeesRes, studentHifzRes] = await Promise.all([
-      serviceRole.entities.FeeRecords.filter(
-        { organization_id: organization.id, student_id: data.id },
-        { limit: 2000 }
-      ),
-      serviceRole.entities.HifzRecords.filter(
-        { organization_id: organization.id, student_id: data.id },
-        { limit: 2000 }
-      ),
-    ]);
-    for (const fee of asArray(studentFeesRes)) {
-      await serviceRole.entities.FeeRecords.delete(fee.id);
-    }
-    for (const hifz of asArray(studentHifzRes)) {
-      await serviceRole.entities.HifzRecords.delete(hifz.id);
-    }
-
-    await serviceRole.entities.Students.delete(data.id);
-    return { ok: true };
-  });
+  const ops = [
+    ...studentFees.map((fee) => ({ type: "delete", ref: doc(db, "feeRecords", fee.id) })),
+    ...studentHifz.map((hifz) => ({ type: "delete", ref: doc(db, "hifzRecords", hifz.id) })),
+    { type: "delete", ref: doc(db, "students", data.id) },
+  ];
+  await commitOperations(db, ops);
+  return { ok: true };
+}
 
 // Allowed for both admin and teacher — scoped strictly by Membership organization_id.
-export const listHifzData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization, role } = await getMemberContext(serviceRole, context.user.email);
-    if (!organization) return { records: [], students: [], role: null };
-    const [hifzResult, studentResult] = await Promise.all([
-      serviceRole.entities.HifzRecords.filter(
-        { organization_id: organization.id },
-        { sort: "-recorded_at", limit: 1000 }
-      ),
-      serviceRole.entities.Students.filter(
-        { organization_id: organization.id },
-        { sort: "name", limit: 500 }
-      ),
-    ]);
-    return { records: asArray(hifzResult), students: asArray(studentResult), role };
-  });
+export async function listHifzData() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization, role } = await getMemberContext(db, user.email);
+  if (!organization) return { records: [], students: [], role: null };
+  const [records, students] = await Promise.all([
+    queryByOrg(db, "hifzRecords", organization.id),
+    queryByOrg(db, "students", organization.id),
+  ]);
+  return {
+    records: sortByDateDesc(records, "recorded_at"),
+    students: sortByNameAsc(students),
+    role,
+  };
+}
 
 // Allowed for both admin and teacher: create or edit HifzRecords strictly within caller's organization.
-export const saveHifzRecord = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function saveHifzRecord(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       id: z.string().optional(),
       student_id: z.string().min(1),
       para_number: z.number().int().min(1).max(30),
@@ -699,354 +697,305 @@ export const saveHifzRecord = createServerFn({ method: "POST" })
       status: z.enum(["memorized", "needs_revision"]),
       recorded_at: z.string().optional(),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireMemberOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireMemberOrg(db, user.email);
 
-    const student = await serviceRole.entities.Students.get(data.student_id);
-    if (!student || student.organization_id !== organization.id) {
-      throw forbiddenError();
+  const student = await getScopedDoc(db, "students", data.student_id, organization.id);
+  if (!student) {
+    throw forbiddenError();
+  }
+
+  let recordedAt = new Date().toISOString();
+  if (data.recorded_at) {
+    const parsed = new Date(
+      /^\d{4}-\d{2}-\d{2}$/.test(data.recorded_at)
+        ? `${data.recorded_at}T12:00:00.000Z`
+        : data.recorded_at
+    );
+    if (!Number.isNaN(parsed.getTime())) {
+      recordedAt = parsed.toISOString();
     }
+  }
 
-    let recordedAt = new Date().toISOString();
-    if (data.recorded_at) {
-      const parsed = new Date(
-        /^\d{4}-\d{2}-\d{2}$/.test(data.recorded_at)
-          ? `${data.recorded_at}T12:00:00.000Z`
-          : data.recorded_at
-      );
-      if (!Number.isNaN(parsed.getTime())) {
-        recordedAt = parsed.toISOString();
-      }
-    }
+  const payload = {
+    student_id: data.student_id,
+    para_number: data.para_number,
+    surah_name: (data.surah_name || "").trim(),
+    status: data.status,
+    recorded_at: recordedAt,
+  };
 
-    const payload = {
-      student_id: data.student_id,
-      para_number: data.para_number,
-      surah_name: (data.surah_name || "").trim(),
-      status: data.status,
-      recorded_at: recordedAt,
-    };
+  if (data.id) {
+    const existing = await getScopedDoc(db, "hifzRecords", data.id, organization.id);
+    if (!existing) throw forbiddenError();
+    await updateDoc(doc(db, "hifzRecords", data.id), payload);
+    return { record: { ...existing, ...payload } };
+  }
 
-    if (data.id) {
-      const existing = await serviceRole.entities.HifzRecords.get(data.id);
-      if (!existing || existing.organization_id !== organization.id) {
-        throw forbiddenError();
-      }
-      const updated = await serviceRole.entities.HifzRecords.update(data.id, payload);
-      return { record: updated };
-    }
-
-    const created = await serviceRole.entities.HifzRecords.create({
-      organization_id: organization.id,
-      ...payload,
-    });
-    return { record: created };
-  });
+  const newData = { organization_id: organization.id, ...payload };
+  const refDoc = await addDoc(collection(db, "hifzRecords"), newData);
+  return { record: { id: refDoc.id, ...newData } };
+}
 
 // Allowed for both admin and teacher: delete HifzRecords strictly within caller's organization.
-export const deleteHifzRecord = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireMemberOrg(serviceRole, context.user.email);
+export async function deleteHifzRecord(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireMemberOrg(db, user.email);
 
-    const existing = await serviceRole.entities.HifzRecords.get(data.id);
-    if (!existing || existing.organization_id !== organization.id) {
-      throw forbiddenError();
-    }
-    await serviceRole.entities.HifzRecords.delete(data.id);
-    return { ok: true };
-  });
+  const existing = await getScopedDoc(db, "hifzRecords", data.id, organization.id);
+  if (!existing) throw forbiddenError();
+  await deleteDoc(doc(db, "hifzRecords", data.id));
+  return { ok: true };
+}
 
 // Admin-only: FeeCategories management with FeeRecords usage counts.
-export const listFeeCategoriesWithCounts = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const [categoriesRes, feesRes] = await Promise.all([
-      serviceRole.entities.FeeCategories.filter({ organization_id: organization.id }, { limit: 200 }),
-      serviceRole.entities.FeeRecords.filter({ organization_id: organization.id }, { limit: 5000 }),
-    ]);
+export async function listFeeCategoriesWithCounts() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization } = await requireAdminOrg(db, user.email);
+  const [categories, fees] = await Promise.all([
+    queryByOrg(db, "feeCategories", organization.id),
+    queryByOrg(db, "feeRecords", organization.id),
+  ]);
 
-    const counts = new Map();
-    for (const fee of asArray(feesRes)) {
-      if (!fee.category_id) continue;
-      counts.set(fee.category_id, (counts.get(fee.category_id) || 0) + 1);
-    }
+  const counts = new Map();
+  for (const fee of fees) {
+    if (!fee.category_id) continue;
+    counts.set(fee.category_id, (counts.get(fee.category_id) || 0) + 1);
+  }
 
-    const categories = asArray(categoriesRes).map((cat) => ({
+  return {
+    categories: categories.map((cat) => ({
       ...cat,
       recordCount: counts.get(cat.id) || 0,
       isDefault: DEFAULT_CATEGORIES.includes(String(cat.name || "").trim()),
-    }));
-    return { categories };
-  });
+    })),
+  };
+}
 
-export const upsertFeeCategory = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function upsertFeeCategory(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       id: z.string().optional(),
       name: z.string().min(1).max(80),
       default_amount: z.number().min(0).max(10000000),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const payload = {
-      name: data.name.trim(),
-      default_amount: Number.isFinite(data.default_amount) ? Math.max(0, data.default_amount) : 0,
-    };
+  const payload = {
+    name: data.name.trim(),
+    default_amount: Number.isFinite(data.default_amount) ? Math.max(0, data.default_amount) : 0,
+  };
 
-    if (data.id) {
-      const existing = await serviceRole.entities.FeeCategories.get(data.id);
-      if (!existing || existing.organization_id !== organization.id) {
-        throw forbiddenError();
-      }
-      const updated = await serviceRole.entities.FeeCategories.update(data.id, payload);
-      return { category: updated };
-    }
+  if (data.id) {
+    const existing = await getScopedDoc(db, "feeCategories", data.id, organization.id);
+    if (!existing) throw forbiddenError();
+    await updateDoc(doc(db, "feeCategories", data.id), payload);
+    return { category: { ...existing, ...payload } };
+  }
 
-    const created = await serviceRole.entities.FeeCategories.create({
-      organization_id: organization.id,
-      ...payload,
-    });
-    return { category: created };
-  });
+  const newData = { organization_id: organization.id, ...payload };
+  const refDoc = await addDoc(collection(db, "feeCategories"), newData);
+  return { category: { id: refDoc.id, ...newData } };
+}
 
-export const deleteFeeCategory = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+export async function deleteFeeCategory(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const existing = await serviceRole.entities.FeeCategories.get(data.id);
-    if (!existing || existing.organization_id !== organization.id) {
-      throw forbiddenError();
-    }
+  const existing = await getScopedDoc(db, "feeCategories", data.id, organization.id);
+  if (!existing) throw forbiddenError();
 
-    const relatedFees = asArray(
-      await serviceRole.entities.FeeRecords.filter(
-        { organization_id: organization.id, category_id: data.id },
-        { limit: 5000 }
-      )
-    );
+  const relatedFees = await queryByOrg(db, "feeRecords", organization.id, [
+    where("category_id", "==", data.id),
+  ]);
 
-    const isDefault = DEFAULT_CATEGORIES.includes(String(existing.name || "").trim());
-    if (isDefault && relatedFees.length > 0) {
-      throw new Error("এই ডিফল্ট বিভাগে ফি রেকর্ড থাকায় এটি মুছে ফেলা যাবে না।");
-    }
+  const isDefault = DEFAULT_CATEGORIES.includes(String(existing.name || "").trim());
+  if (isDefault && relatedFees.length > 0) {
+    throw new Error("এই ডিফল্ট বিভাগে ফি রেকর্ড থাকায় এটি মুছে ফেলা যাবে না।");
+  }
 
-    for (const fee of relatedFees) {
-      await serviceRole.entities.FeeRecords.delete(fee.id);
-    }
-
-    await serviceRole.entities.FeeCategories.delete(data.id);
-    return { ok: true, deletedFees: relatedFees.length };
-  });
+  const ops = [
+    ...relatedFees.map((fee) => ({ type: "delete", ref: doc(db, "feeRecords", fee.id) })),
+    { type: "delete", ref: doc(db, "feeCategories", data.id) },
+  ];
+  await commitOperations(db, ops);
+  return { ok: true, deletedFees: relatedFees.length };
+}
 
 // Admin-only: fees listing, creation, and payment status updates.
-export const listFeesData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .validator(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const orgId = organization.id;
+export async function listFeesData(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  const orgId = organization.id;
 
-    const [feeResult, studentResult, categoryResult] = await Promise.all([
-      serviceRole.entities.FeeRecords.filter(
-        { organization_id: orgId, month: data.month },
-        { sort: "-created_date", limit: 500 }
-      ),
-      serviceRole.entities.Students.filter({ organization_id: orgId }, { sort: "name", limit: 1000 }),
-      serviceRole.entities.FeeCategories.filter({ organization_id: orgId }, { limit: 100 }),
-    ]);
+  const [records, students, categories] = await Promise.all([
+    queryByOrg(db, "feeRecords", orgId, [where("month", "==", data.month)]),
+    queryByOrg(db, "students", orgId),
+    queryByOrg(db, "feeCategories", orgId),
+  ]);
 
-    return {
-      records: asArray(feeResult),
-      students: asArray(studentResult),
-      categories: asArray(categoryResult),
-    };
-  });
+  return {
+    records: sortByDateDesc(records, "recorded_at"),
+    students: sortByNameAsc(students),
+    categories,
+  };
+}
 
-export const createFeeRecord = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function createFeeRecord(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       student_id: z.string().min(1),
       category_id: z.string().min(1),
       amount: z.number().min(0).max(10000000),
       status: z.enum(["paid", "due"]),
       month: z.string().regex(/^\d{4}-\d{2}$/),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const [student, category] = await Promise.all([
-      serviceRole.entities.Students.get(data.student_id),
-      serviceRole.entities.FeeCategories.get(data.category_id),
-    ]);
-    if (
-      !student ||
-      student.organization_id !== organization.id ||
-      !category ||
-      category.organization_id !== organization.id
-    ) {
-      throw forbiddenError();
-    }
+  const [student, category] = await Promise.all([
+    getScopedDoc(db, "students", data.student_id, organization.id),
+    getScopedDoc(db, "feeCategories", data.category_id, organization.id),
+  ]);
+  if (!student || !category) throw forbiddenError();
 
-    const created = await serviceRole.entities.FeeRecords.create({
-      organization_id: organization.id,
-      student_id: data.student_id,
-      category_id: data.category_id,
-      amount: data.amount,
-      status: data.status,
-      month: data.month,
-      recorded_at: new Date().toISOString(),
-    });
-    return { record: created };
+  const payload = {
+    organization_id: organization.id,
+    student_id: data.student_id,
+    category_id: data.category_id,
+    amount: data.amount,
+    status: data.status,
+    month: data.month,
+    recorded_at: new Date().toISOString(),
+  };
+  const refDoc = await addDoc(collection(db, "feeRecords"), payload);
+  return { record: { id: refDoc.id, ...payload } };
+}
+
+export async function markFeePaid(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+
+  const existing = await getScopedDoc(db, "feeRecords", data.id, organization.id);
+  if (!existing) throw forbiddenError();
+  await updateDoc(doc(db, "feeRecords", data.id), {
+    status: "paid",
+    recorded_at: new Date().toISOString(),
   });
-
-export const markFeePaid = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-
-    const existing = await serviceRole.entities.FeeRecords.get(data.id);
-    if (!existing || existing.organization_id !== organization.id) {
-      throw forbiddenError();
-    }
-    const updated = await serviceRole.entities.FeeRecords.update(data.id, { status: "paid" });
-    return { record: updated };
-  });
+  return { record: { ...existing, status: "paid" } };
+}
 
 // Admin-only: toggle a single student+category+month fee record between paid/due.
-// Creates a new record using the category's default_amount if none exists yet.
-export const toggleFeeStatus = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function toggleFeeStatus(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       student_id: z.string().min(1),
       category_id: z.string().min(1),
       month: z.string().regex(/^\d{4}-\d{2}$/),
       status: z.enum(["paid", "due"]),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const [student, category, existingRes] = await Promise.all([
-      serviceRole.entities.Students.get(data.student_id),
-      serviceRole.entities.FeeCategories.get(data.category_id),
-      serviceRole.entities.FeeRecords.filter(
-        {
-          organization_id: organization.id,
-          student_id: data.student_id,
-          category_id: data.category_id,
-          month: data.month,
-        },
-        { limit: 10 }
-      ),
-    ]);
+  const [student, category, monthFees] = await Promise.all([
+    getScopedDoc(db, "students", data.student_id, organization.id),
+    getScopedDoc(db, "feeCategories", data.category_id, organization.id),
+    queryByOrg(db, "feeRecords", organization.id, [where("month", "==", data.month)]),
+  ]);
 
-    if (
-      !student ||
-      student.organization_id !== organization.id ||
-      !category ||
-      category.organization_id !== organization.id
-    ) {
-      throw forbiddenError();
-    }
+  if (!student || !category) throw forbiddenError();
 
-    const existing = asArray(existingRes)[0];
-    if (existing) {
-      const updated = await serviceRole.entities.FeeRecords.update(existing.id, {
-        status: data.status,
-        recorded_at: new Date().toISOString(),
-      });
-      return { record: updated };
-    }
+  const existing = monthFees.find(
+    (r) => r.student_id === data.student_id && r.category_id === data.category_id
+  );
+  const now = new Date().toISOString();
 
-    const created = await serviceRole.entities.FeeRecords.create({
-      organization_id: organization.id,
-      student_id: data.student_id,
-      category_id: data.category_id,
-      amount: Number(category.default_amount || 0),
+  if (existing) {
+    await updateDoc(doc(db, "feeRecords", existing.id), {
       status: data.status,
-      month: data.month,
-      recorded_at: new Date().toISOString(),
+      recorded_at: now,
     });
-    return { record: created };
-  });
+    return { record: { ...existing, status: data.status, recorded_at: now } };
+  }
+
+  const payload = {
+    organization_id: organization.id,
+    student_id: data.student_id,
+    category_id: data.category_id,
+    amount: Number(category.default_amount || 0),
+    status: data.status,
+    month: data.month,
+    recorded_at: now,
+  };
+  const refDoc = await addDoc(collection(db, "feeRecords"), payload);
+  return { record: { id: refDoc.id, ...payload } };
+}
 
 // Admin-only: mark every student in the organization as "paid" for one category+month.
-export const bulkMarkCategoryPaid = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function bulkMarkCategoryPaid(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       category_id: z.string().min(1),
       month: z.string().regex(/^\d{4}-\d{2}$/),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const [category, studentsRes, existingRes] = await Promise.all([
-      serviceRole.entities.FeeCategories.get(data.category_id),
-      serviceRole.entities.Students.filter({ organization_id: organization.id }, { limit: 1000 }),
-      serviceRole.entities.FeeRecords.filter(
-        {
-          organization_id: organization.id,
-          category_id: data.category_id,
-          month: data.month,
-        },
-        { limit: 2000 }
-      ),
-    ]);
+  const [category, students, monthFees] = await Promise.all([
+    getScopedDoc(db, "feeCategories", data.category_id, organization.id),
+    queryByOrg(db, "students", organization.id),
+    queryByOrg(db, "feeRecords", organization.id, [where("month", "==", data.month)]),
+  ]);
 
-    if (!category || category.organization_id !== organization.id) {
-      throw forbiddenError();
+  if (!category) throw forbiddenError();
+
+  const existingByStudent = new Map();
+  for (const rec of monthFees) {
+    if (rec.category_id === data.category_id && !existingByStudent.has(rec.student_id)) {
+      existingByStudent.set(rec.student_id, rec);
     }
+  }
 
-    const students = asArray(studentsRes);
-    const existingByStudent = new Map();
-    for (const rec of asArray(existingRes)) {
-      if (!existingByStudent.has(rec.student_id)) {
-        existingByStudent.set(rec.student_id, rec);
+  const now = new Date().toISOString();
+  const defaultAmount = Number(category.default_amount || 0);
+  const ops = [];
+  let updatedCount = 0;
+  let createdCount = 0;
+
+  for (const student of students) {
+    const existing = existingByStudent.get(student.id);
+    if (existing) {
+      if (existing.status !== "paid") {
+        ops.push({
+          type: "update",
+          ref: doc(db, "feeRecords", existing.id),
+          data: { status: "paid", recorded_at: now },
+        });
+        updatedCount += 1;
       }
-    }
-
-    const now = new Date().toISOString();
-    const defaultAmount = Number(category.default_amount || 0);
-    const toCreate = [];
-    let updatedCount = 0;
-
-    for (const student of students) {
-      const existing = existingByStudent.get(student.id);
-      if (existing) {
-        if (existing.status !== "paid") {
-          await serviceRole.entities.FeeRecords.update(existing.id, {
-            status: "paid",
-            recorded_at: now,
-          });
-          updatedCount += 1;
-        }
-      } else {
-        toCreate.push({
+    } else {
+      ops.push({
+        type: "set",
+        ref: doc(collection(db, "feeRecords")),
+        data: {
           organization_id: organization.id,
           student_id: student.id,
           category_id: data.category_id,
@@ -1054,354 +1003,328 @@ export const bulkMarkCategoryPaid = createServerFn({ method: "POST" })
           status: "paid",
           month: data.month,
           recorded_at: now,
-        });
-      }
+        },
+      });
+      createdCount += 1;
     }
+  }
 
-    let createdCount = 0;
-    if (toCreate.length > 0) {
-      const created = asArray(await serviceRole.entities.FeeRecords.bulkCreate(toCreate));
-      createdCount = created.length || toCreate.length;
-    }
-
-    return { updatedCount, createdCount };
-  });
+  await commitOperations(db, ops);
+  return { updatedCount, createdCount };
+}
 
 // Admin-only: monthly reports summary & history.
-export const getReportsData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .validator(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const orgId = organization.id;
+export async function getReportsData(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  const orgId = organization.id;
 
-    const [studentsRes, categoriesRes, feesRes, hifzRes, reportsRes] = await Promise.all([
-      serviceRole.entities.Students.filter({ organization_id: orgId }, { limit: 1000 }),
-      serviceRole.entities.FeeCategories.filter({ organization_id: orgId }, { limit: 200 }),
-      serviceRole.entities.FeeRecords.filter({ organization_id: orgId, month: data.month }, { limit: 2000 }),
-      serviceRole.entities.HifzRecords.filter({ organization_id: orgId }, { limit: 2000 }),
-      serviceRole.entities.Reports.filter({ organization_id: orgId }, { sort: "-created_date", limit: 100 }),
-    ]);
+  const [students, categories, fees, hifz, reportsRaw] = await Promise.all([
+    queryByOrg(db, "students", orgId),
+    queryByOrg(db, "feeCategories", orgId),
+    queryByOrg(db, "feeRecords", orgId, [where("month", "==", data.month)]),
+    queryByOrg(db, "hifzRecords", orgId),
+    queryByOrg(db, "reports", orgId),
+  ]);
 
-    const students = asArray(studentsRes);
-    const categories = asArray(categoriesRes);
-    const fees = asArray(feesRes);
-    const hifz = asArray(hifzRes);
+  const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
+  const studentMap = new Map(students.map((s) => [s.id, s.name]));
 
-    const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
-    const studentMap = new Map(students.map((s) => [s.id, s.name]));
+  let paid = 0;
+  let due = 0;
+  const byCategoryMap = new Map();
+  for (const fee of fees) {
+    const amount = Number(fee.amount || 0);
+    if (fee.status === "paid") paid += amount;
+    else due += amount;
+    const catName = categoryMap.get(fee.category_id) || "অন্যান্য";
+    const cur = byCategoryMap.get(catName) || { name: catName, paid: 0, due: 0 };
+    if (fee.status === "paid") cur.paid += amount;
+    else cur.due += amount;
+    byCategoryMap.set(catName, cur);
+  }
 
-    let paid = 0;
-    let due = 0;
-    const byCategoryMap = new Map();
-    for (const fee of fees) {
-      const amount = Number(fee.amount || 0);
-      if (fee.status === "paid") paid += amount;
-      else due += amount;
-      const catName = categoryMap.get(fee.category_id) || "অন্যান্য";
-      const cur = byCategoryMap.get(catName) || { name: catName, paid: 0, due: 0 };
-      if (fee.status === "paid") cur.paid += amount;
-      else cur.due += amount;
-      byCategoryMap.set(catName, cur);
-    }
-
-    // Group fees and hifz records by student for monthly PDF report generation
-    const feesByStudent = new Map();
-    for (const fee of fees) {
-      const list = feesByStudent.get(fee.student_id) || [];
-      list.push({
-        categoryName: categoryMap.get(fee.category_id) || "ফি",
-        amount: Number(fee.amount || 0),
-        status: fee.status === "paid" ? "paid" : "due",
-      });
-      feesByStudent.set(fee.student_id, list);
-    }
-
-    const hifzByStudent = new Map();
-    for (const rec of hifz) {
-      const list = hifzByStudent.get(rec.student_id) || [];
-      list.push(rec);
-      hifzByStudent.set(rec.student_id, list);
-    }
-
-    const studentReports = students.map((student) => {
-      const sFees = feesByStudent.get(student.id) || [];
-      let sPaid = 0;
-      let sDue = 0;
-      for (const f of sFees) {
-        if (f.status === "paid") sPaid += f.amount;
-        else sDue += f.amount;
-      }
-
-      const sHifz = (hifzByStudent.get(student.id) || []).sort((a, b) => {
-        const da = new Date(a.recorded_at || a.created_date || 0).getTime();
-        const db = new Date(b.recorded_at || b.created_date || 0).getTime();
-        return db - da;
-      });
-      const latestByPara = new Map();
-      const memorizedThisMonthSet = new Set();
-      for (const rec of sHifz) {
-        const num = Number(rec.para_number);
-        if (num >= 1 && num <= 30 && !latestByPara.has(num)) {
-          latestByPara.set(num, rec);
-        }
-        const recMonth = String(rec.recorded_at || rec.created_date || "").slice(0, 7);
-        if (recMonth === data.month && rec.status === "memorized" && num >= 1 && num <= 30) {
-          memorizedThisMonthSet.add(num);
-        }
-      }
-
-      let totalMemorized = 0;
-      let needsRevision = 0;
-      for (const rec of latestByPara.values()) {
-        if (rec.status === "memorized") totalMemorized += 1;
-        else if (rec.status === "needs_revision") needsRevision += 1;
-      }
-
-      return {
-        id: student.id,
-        name: student.name,
-        class_name: student.class_name,
-        parent_phone: student.parent_phone || "",
-        residential_status: Boolean(student.residential_status),
-        fees: sFees,
-        feeTotals: { total: sPaid + sDue, paid: sPaid, due: sDue },
-        hifz: {
-          memorizedThisMonth: memorizedThisMonthSet.size,
-          totalMemorized,
-          needsRevision,
-        },
-      };
+  const feesByStudent = new Map();
+  for (const fee of fees) {
+    const list = feesByStudent.get(fee.student_id) || [];
+    list.push({
+      categoryName: categoryMap.get(fee.category_id) || "ফি",
+      amount: Number(fee.amount || 0),
+      status: fee.status === "paid" ? "paid" : "due",
     });
+    feesByStudent.set(fee.student_id, list);
+  }
+
+  const hifzByStudent = new Map();
+  for (const rec of hifz) {
+    const list = hifzByStudent.get(rec.student_id) || [];
+    list.push(rec);
+    hifzByStudent.set(rec.student_id, list);
+  }
+
+  const studentReports = students.map((student) => {
+    const sFees = feesByStudent.get(student.id) || [];
+    let sPaid = 0;
+    let sDue = 0;
+    for (const f of sFees) {
+      if (f.status === "paid") sPaid += f.amount;
+      else sDue += f.amount;
+    }
+
+    const sHifz = sortByDateDesc(hifzByStudent.get(student.id) || [], "recorded_at");
+    const latestByPara = new Map();
+    const memorizedThisMonthSet = new Set();
+    for (const rec of sHifz) {
+      const num = Number(rec.para_number);
+      if (num >= 1 && num <= 30 && !latestByPara.has(num)) {
+        latestByPara.set(num, rec);
+      }
+      const recMonth = String(rec.recorded_at || rec.created_date || "").slice(0, 7);
+      if (recMonth === data.month && rec.status === "memorized" && num >= 1 && num <= 30) {
+        memorizedThisMonthSet.add(num);
+      }
+    }
+
+    let totalMemorized = 0;
+    let needsRevision = 0;
+    for (const rec of latestByPara.values()) {
+      if (rec.status === "memorized") totalMemorized += 1;
+      else if (rec.status === "needs_revision") needsRevision += 1;
+    }
 
     return {
-      organization,
-      studentCount: students.length,
-      summary: {
-        total: paid + due,
-        paid,
-        due,
-        feeCount: fees.length,
-        memorizedCount: hifz.filter((r) => r.status === "memorized").length,
-        revisionCount: hifz.filter((r) => r.status === "needs_revision").length,
+      id: student.id,
+      name: student.name,
+      class_name: student.class_name,
+      parent_phone: student.parent_phone || "",
+      residential_status: Boolean(student.residential_status),
+      fees: sFees,
+      feeTotals: { total: sPaid + sDue, paid: sPaid, due: sDue },
+      hifz: {
+        memorizedThisMonth: memorizedThisMonthSet.size,
+        totalMemorized,
+        needsRevision,
       },
-      byCategory: Array.from(byCategoryMap.values()),
-      feeRows: fees.map((f) => ({
-        studentName: studentMap.get(f.student_id) || "শিক্ষার্থী",
-        categoryName: categoryMap.get(f.category_id) || "ফি",
-        amount: Number(f.amount || 0),
-        status: f.status,
-        month: f.month,
-      })),
-      studentReports,
-      reports: asArray(reportsRes),
     };
   });
 
-// Admin-only: upload a generated Bengali PDF report to Base44 storage and save Reports record with file_url.
-export const uploadAndSaveReport = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+  return {
+    organization,
+    studentCount: students.length,
+    summary: {
+      total: paid + due,
+      paid,
+      due,
+      feeCount: fees.length,
+      memorizedCount: hifz.filter((r) => r.status === "memorized").length,
+      revisionCount: hifz.filter((r) => r.status === "needs_revision").length,
+    },
+    byCategory: Array.from(byCategoryMap.values()),
+    feeRows: fees.map((f) => ({
+      studentName: studentMap.get(f.student_id) || "শিক্ষার্থী",
+      categoryName: categoryMap.get(f.category_id) || "ফি",
+      amount: Number(f.amount || 0),
+      status: f.status,
+      month: f.month,
+    })),
+    studentReports,
+    reports: sortByDateDesc(reportsRaw, "generated_at"),
+  };
+}
+
+// Admin-only: upload a generated Bengali PDF report to Firebase Storage and save Reports record.
+export async function uploadAndSaveReport(rawInput) {
+  const { db, storage } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       month: z.string().regex(/^\d{4}-\d{2}$/),
       fileName: z.string().min(1).max(160),
       pdfBase64: z.string().min(10).max(18000000),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const safeName = data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const binary = atob(data.pdfBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
+  if (!storage) {
+    throw new Error(
+      "Firebase Storage কনফিগার করা নেই। PDF ক্লাউডে সংরক্ষণ করতে VITE_FIREBASE_STORAGE_BUCKET সেট করুন।"
+    );
+  }
 
-    const file = new File([bytes], safeName, { type: "application/pdf" });
-    const uploadResult = await serviceRole.integrations.Core.UploadFile({ file });
-    const fileUrl = uploadResult?.file_url || "";
-    if (!fileUrl) {
-      throw new Error("PDF ফাইল আপলোড করা যায়নি।");
-    }
+  const safeName = `${Date.now()}_${data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+  const binary = atob(data.pdfBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
 
-    const created = await serviceRole.entities.Reports.create({
-      organization_id: organization.id,
-      month: data.month,
-      file_url: fileUrl,
-      generated_at: new Date().toISOString(),
-    });
-    return { report: created, file_url: fileUrl };
-  });
+  const storagePath = `reports/${organization.id}/${safeName}`;
+  const fileRef = ref(storage, storagePath);
+  await uploadBytes(fileRef, bytes, { contentType: "application/pdf" });
+  const fileUrl = await getDownloadURL(fileRef);
 
-export const createReportRecord = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const created = await serviceRole.entities.Reports.create({
-      organization_id: organization.id,
-      month: data.month,
-      generated_at: new Date().toISOString(),
-    });
-    return { report: created };
-  });
+  const reportData = {
+    organization_id: organization.id,
+    month: data.month,
+    file_url: fileUrl,
+    storage_path: storagePath,
+    generated_at: new Date().toISOString(),
+  };
+  const refDoc = await addDoc(collection(db, "reports"), reportData);
+  return { report: { id: refDoc.id, ...reportData }, file_url: fileUrl };
+}
+
+export async function createReportRecord(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  const payload = {
+    organization_id: organization.id,
+    month: data.month,
+    generated_at: new Date().toISOString(),
+  };
+  const refDoc = await addDoc(collection(db, "reports"), payload);
+  return { report: { id: refDoc.id, ...payload } };
+}
 
 // Admin-only: settings & team member role management.
-export const getSettingsData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const [categoriesRes, membersRes] = await Promise.all([
-      serviceRole.entities.FeeCategories.filter({ organization_id: organization.id }, { limit: 100 }),
-      serviceRole.entities.Memberships.filter({ organization_id: organization.id }, { limit: 200 }),
-    ]);
-    return {
-      organization,
-      categories: asArray(categoriesRes),
-      members: asArray(membersRes),
-      currentUserEmail: context.user.email,
-    };
-  });
+export async function getSettingsData() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization } = await requireAdminOrg(db, user.email);
+  const [categories, members] = await Promise.all([
+    queryByOrg(db, "feeCategories", organization.id),
+    queryByOrg(db, "memberships", organization.id),
+  ]);
+  return {
+    organization,
+    categories,
+    members,
+    currentUserEmail: user.email,
+  };
+}
 
-export const saveMemberRole = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
+export async function saveMemberRole(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z
+    .object({
       user_email: z.string().email(),
       role: z.enum(["admin", "teacher"]),
     })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const targetEmail = data.user_email.trim().toLowerCase();
+    .parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  const targetEmail = normalizeEmail(data.user_email);
 
-    if (targetEmail === context.user.email.toLowerCase() && data.role !== "admin") {
-      throw new Error("নিজের অ্যাডমিন রোল পরিবর্তন করা যাবে না।");
+  if (targetEmail === normalizeEmail(user.email) && data.role !== "admin") {
+    throw new Error("নিজের অ্যাডমিন রোল পরিবর্তন করা যাবে না।");
+  }
+
+  let existingSnap = null;
+  try {
+    existingSnap = await getDoc(doc(db, "memberships", targetEmail));
+  } catch {
+    throw new Error("এই ইমেইলটি ইতিমধ্যে অন্য একটি প্রতিষ্ঠানের সাথে যুক্ত।");
+  }
+
+  if (existingSnap && existingSnap.exists()) {
+    const existing = withId(existingSnap);
+    if (existing.organization_id !== organization.id) {
+      throw new Error("এই ইমেইলটি ইতিমধ্যে অন্য একটি প্রতিষ্ঠানের সাথে যুক্ত।");
     }
+    await updateDoc(doc(db, "memberships", targetEmail), { role: data.role });
+    return { member: { ...existing, role: data.role } };
+  }
 
-    const existing = await findMembershipByEmail(serviceRole, targetEmail);
+  const memberPayload = {
+    user_email: targetEmail,
+    organization_id: organization.id,
+    role: data.role,
+    created_at: new Date().toISOString(),
+  };
+  await setDoc(doc(db, "memberships", targetEmail), memberPayload);
+  return { member: { id: targetEmail, ...memberPayload } };
+}
 
-    if (existing) {
-      if (existing.organization_id !== organization.id) {
-        throw new Error("এই ইমেইলটি ইতিমধ্যে অন্য একটি প্রতিষ্ঠানের সাথে যুক্ত।");
-      }
-      const updated = await serviceRole.entities.Memberships.update(existing.id, {
-        role: data.role,
-      });
-      return { member: updated };
-    }
+export async function removeMember(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ id: z.string().min(1) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
 
-    const created = await serviceRole.entities.Memberships.create({
-      user_email: targetEmail,
-      organization_id: organization.id,
-      role: data.role,
-      created_at: new Date().toISOString(),
-    });
-
-    // Keep User.organization_id in sync if account already exists
-    try {
-      const users = asArray(await serviceRole.entities.User.filter({ email: targetEmail }));
-      if (users[0]?.id) {
-        await serviceRole.entities.User.update(users[0].id, {
-          organization_id: organization.id,
-        });
-      }
-    } catch {
-      // User may not have registered yet
-    }
-
-    return { member: created };
-  });
-
-export const removeMember = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().min(1) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-
-    const existing = await getScopedRecord(serviceRole.entities.Memberships, data.id, organization.id);
-    if (!existing) {
-      throw forbiddenError();
-    }
-    if (normalizeEmail(existing.user_email) === normalizeEmail(context.user.email)) {
-      throw new Error("নিজের অ্যাকাউন্ট মুছে ফেলা যাবে না।");
-    }
-    await serviceRole.entities.Memberships.delete(data.id);
-
-    // Clear stale organization_id on the removed user account if present
-    try {
-      const removedEmail = normalizeEmail(existing.user_email);
-      const users = asArray(await serviceRole.entities.User.filter({ email: removedEmail }));
-      if (users[0]?.id) {
-        await serviceRole.entities.User.update(users[0].id, { organization_id: "" });
-      }
-    } catch {
-      // Safe to ignore if user account does not exist yet
-    }
-
-    return { ok: true };
-  });
+  const existing = await getScopedDoc(db, "memberships", data.id, organization.id);
+  if (!existing) throw forbiddenError();
+  if (normalizeEmail(existing.user_email) === normalizeEmail(user.email)) {
+    throw new Error("নিজের অ্যাকাউন্ট মুছে ফেলা যাবে না।");
+  }
+  await deleteDoc(doc(db, "memberships", data.id));
+  return { ok: true };
+}
 
 // Admin-only: exports all organization data for CSV downloads & JSON backup.
-export const exportOrganizationData = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const orgId = organization.id;
+export async function exportOrganizationData() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization } = await requireAdminOrg(db, user.email);
+  const orgId = organization.id;
 
-    const [membersRes, categoriesRes, studentsRes, feeRecordsRes, hifzRecordsRes, reportsRes] =
-      await Promise.all([
-        serviceRole.entities.Memberships.filter({ organization_id: orgId }, { limit: 500 }),
-        serviceRole.entities.FeeCategories.filter({ organization_id: orgId }, { limit: 500 }),
-        serviceRole.entities.Students.filter({ organization_id: orgId }, { limit: 5000 }),
-        serviceRole.entities.FeeRecords.filter({ organization_id: orgId }, { limit: 10000 }),
-        serviceRole.entities.HifzRecords.filter({ organization_id: orgId }, { limit: 10000 }),
-        serviceRole.entities.Reports.filter({ organization_id: orgId }, { limit: 500 }),
-      ]);
+  const [memberships, feeCategories, students, feeRecords, hifzRecords, reports] =
+    await Promise.all([
+      queryByOrg(db, "memberships", orgId),
+      queryByOrg(db, "feeCategories", orgId),
+      queryByOrg(db, "students", orgId),
+      queryByOrg(db, "feeRecords", orgId),
+      queryByOrg(db, "hifzRecords", orgId),
+      queryByOrg(db, "reports", orgId),
+    ]);
 
-    return {
-      exportedAt: new Date().toISOString(),
-      organization,
-      memberships: asArray(membersRes),
-      feeCategories: asArray(categoriesRes),
-      students: asArray(studentsRes),
-      feeRecords: asArray(feeRecordsRes),
-      hifzRecords: asArray(hifzRecordsRes),
-      reports: asArray(reportsRes),
-    };
-  });
+  return {
+    exportedAt: new Date().toISOString(),
+    organization,
+    memberships,
+    feeCategories,
+    students,
+    feeRecords,
+    hifzRecords,
+    reports,
+  };
+}
 
-// Onboarding tour completion flag stored on the User record.
-export const getTourStatus = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const completed = Boolean(
-      context.user?.onboarding_tour_completed ?? context.user?.data?.onboarding_tour_completed
-    );
-    return { completed };
-  });
-
-export const completeOnboardingTour = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    try {
-      await serviceRole.entities.User.update(context.user.id, {
-        onboarding_tour_completed: true,
-      });
-    } catch {
-      // Safe no-op if schema field is syncing
+// Onboarding tour completion flag stored on the users/{uid} document.
+export async function getTourStatus() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  try {
+    const snap = await getDoc(doc(db, "users", user.uid));
+    if (snap.exists()) {
+      return { completed: Boolean(snap.data()?.onboarding_tour_completed) };
     }
-    return { ok: true };
-  });
+  } catch {
+    // Fallback below
+  }
+  return { completed: false };
+}
+
+export async function completeOnboardingTour() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  try {
+    await setDoc(
+      doc(db, "users", user.uid),
+      {
+        email: normalizeEmail(user.email),
+        onboarding_tour_completed: true,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Safe no-op
+  }
+  return { ok: true };
+}
 
 const DEMO_CATEGORIES = [
   { name: "আবাসিক", default_amount: 1500 },
@@ -1411,26 +1334,26 @@ const DEMO_CATEGORIES = [
 ];
 
 const DEMO_STUDENTS = [
-  { name: "আব্দুল্লাহ আল মামুন", class_name: "হিফজ ১", phone: "01711203001", residential: true },
-  { name: "মুহাম্মদ ইউসুফ", class_name: "হিফজ ১", phone: "01711203002", residential: false },
-  { name: "রাশেদুল ইসলাম", class_name: "হিফজ ১", phone: "01711203003", residential: true },
-  { name: "তাওহীদুল ইসলাম", class_name: "হিফজ ১", phone: "01711203004", residential: false },
-  { name: "সাদমান সাকিব", class_name: "হিফজ ১", phone: "01711203005", residential: true },
-  { name: "মোস্তাফিজুর রহমান", class_name: "হিফজ ২", phone: "01812203006", residential: false },
-  { name: "জুবায়ের আহমেদ", class_name: "হিফজ ২", phone: "01812203007", residential: true },
-  { name: "নাঈমুর রহমান", class_name: "হিফজ ২", phone: "01812203008", residential: false },
-  { name: "মাহমুদুল হাসান", class_name: "হিফজ ২", phone: "01812203009", residential: true },
-  { name: "তানভীর হোসেন", class_name: "হিফজ ২", phone: "01812203010", residential: false },
-  { name: "আরিফুল ইসলাম", class_name: "হিফজ ৩", phone: "01913203011", residential: true },
-  { name: "হাবিবুর রহমান", class_name: "হিফজ ৩", phone: "01913203012", residential: false },
-  { name: "আশরাফুল আলম", class_name: "হিফজ ৩", phone: "01913203013", residential: true },
-  { name: "শহিদুল ইসলাম", class_name: "হিফজ ৩", phone: "01913203014", residential: false },
-  { name: "ইমরান হোসেন", class_name: "হিফজ ৩", phone: "01913203015", residential: true },
-  { name: "ফাহিম আহমেদ", class_name: "হিফজ ৪", phone: "01614203016", residential: false },
-  { name: "সাজিদুর রহমান", class_name: "হিফজ ৪", phone: "01614203017", residential: true },
-  { name: "আনাস বিন মালিক", class_name: "হিফজ ৪", phone: "01614203018", residential: false },
-  { name: "সালমান ফারসি", class_name: "হিফজ ৪", phone: "01614203019", residential: true },
-  { name: "ওমর ফারুক", class_name: "হিফজ ৪", phone: "01614203020", residential: false },
+  { name: "আব্দুল্লাহ আল মামুন", class_name: "হিফজুল কুরআন", phone: "01711203001", residential: true },
+  { name: "মুহাম্মদ ইউসুফ", class_name: "হিফজুল কুরআন", phone: "01711203002", residential: false },
+  { name: "রাশেদুল ইসলাম", class_name: "হিফজুল কুরআন", phone: "01711203003", residential: true },
+  { name: "তাওহীদুল ইসলাম", class_name: "হিফজুল কুরআন", phone: "01711203004", residential: false },
+  { name: "সাদমান সাকিব", class_name: "হিফজুল কুরআন", phone: "01711203005", residential: true },
+  { name: "মোস্তাফিজুর রহমান", class_name: "নাজেরা", phone: "01812203006", residential: false },
+  { name: "জুবায়ের আহমেদ", class_name: "নাজেরা", phone: "01812203007", residential: true },
+  { name: "নাঈমুর রহমান", class_name: "নাজেরা", phone: "01812203008", residential: false },
+  { name: "মাহমুদুল হাসান", class_name: "নাজেরা", phone: "01812203009", residential: true },
+  { name: "তানভীর হোসেন", class_name: "নাজেরা", phone: "01812203010", residential: false },
+  { name: "আরিফুল ইসলাম", class_name: "মক্তব বা নূরানী", phone: "01913203011", residential: true },
+  { name: "হাবিবুর রহমান", class_name: "মক্তব বা নূরানী", phone: "01913203012", residential: false },
+  { name: "আশরাফুল আলম", class_name: "মক্তব বা নূরানী", phone: "01913203013", residential: true },
+  { name: "শহিদুল ইসলাম", class_name: "মক্তব বা নূরানী", phone: "01913203014", residential: false },
+  { name: "ইমরান হোসেন", class_name: "মক্তব বা নূরানী", phone: "01913203015", residential: true },
+  { name: "ফাহিম আহমেদ", class_name: "ইবতিদাইয়্যাহ (১ম–৫ম শ্রেণি)", phone: "01614203016", residential: false },
+  { name: "সাজিদুর রহমান", class_name: "ইবতিদাইয়্যাহ (১ম–৫ম শ্রেণি)", phone: "01614203017", residential: true },
+  { name: "আনাস বিন মালিক", class_name: "ইবতিদাইয়্যাহ (১ম–৫ম শ্রেণি)", phone: "01614203018", residential: false },
+  { name: "সালমান ফারসি", class_name: "ইবতিদাইয়্যাহ (১ম–৫ম শ্রেণি)", phone: "01614203019", residential: true },
+  { name: "ওমর ফারুক", class_name: "ইবতিদাইয়্যাহ (১ম–৫ম শ্রেণি)", phone: "01614203020", residential: false },
 ];
 
 const DEMO_SURAHS = [
@@ -1459,70 +1382,78 @@ function monthKeyOffset(offsetMonths) {
 }
 
 // Admin-only: seeds demo madrasa data scoped strictly to the caller's organization.
-export const seedDemoData = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ renameToDemo: z.boolean().optional() }).optional())
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const orgId = organization.id;
-    const now = new Date();
+export async function seedDemoData(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ renameToDemo: z.boolean().optional() }).optional().parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  const orgId = organization.id;
+  const now = new Date();
 
-    if (data?.renameToDemo) {
-      await serviceRole.entities.Organizations.update(orgId, {
-        name: "ডেমো মাদ্রাসা",
+  if (data?.renameToDemo) {
+    await updateDoc(doc(db, "organizations", orgId), { name: "ডেমো মাদ্রাসা" });
+  }
+
+  // 1. Ensure 4 demo feeCategories
+  const existingCats = await queryByOrg(db, "feeCategories", orgId);
+  const catByName = new Map(existingCats.map((c) => [String(c.name || "").trim(), c]));
+  const ensuredCats = [];
+  const catOps = [];
+  for (const def of DEMO_CATEGORIES) {
+    const existing = catByName.get(def.name);
+    if (existing) {
+      catOps.push({
+        type: "update",
+        ref: doc(db, "feeCategories", existing.id),
+        data: { default_amount: def.default_amount },
       });
+      ensuredCats.push({ ...existing, default_amount: def.default_amount });
+    } else {
+      const catRef = doc(collection(db, "feeCategories"));
+      const payload = { organization_id: orgId, name: def.name, default_amount: def.default_amount };
+      catOps.push({ type: "set", ref: catRef, data: payload });
+      ensuredCats.push({ id: catRef.id, ...payload });
     }
+  }
+  await commitOperations(db, catOps);
 
-    // 1. Ensure 4 demo FeeCategories with specified default amounts
-    const existingCats = asArray(
-      await serviceRole.entities.FeeCategories.filter({ organization_id: orgId }, { limit: 200 })
-    );
-    const catByName = new Map(existingCats.map((c) => [String(c.name || "").trim(), c]));
-    const ensuredCats = [];
-    for (const def of DEMO_CATEGORIES) {
-      const existing = catByName.get(def.name);
-      if (existing) {
-        const updated = await serviceRole.entities.FeeCategories.update(existing.id, {
-          default_amount: def.default_amount,
-        });
-        ensuredCats.push(updated || { ...existing, default_amount: def.default_amount });
-      } else {
-        const created = await serviceRole.entities.FeeCategories.create({
-          organization_id: orgId,
-          name: def.name,
-          default_amount: def.default_amount,
-        });
-        ensuredCats.push(created);
-      }
-    }
+  // 2. Create 20 demo Students
+  const createdStudents = [];
+  const studentOps = DEMO_STUDENTS.map((s, idx) => {
+    const sRef = doc(collection(db, "students"));
+    const record = {
+      organization_id: orgId,
+      name: s.name,
+      class_name: s.class_name,
+      parent_phone: s.phone,
+      residential_status: s.residential,
+      roll_number: String(idx + 1),
+      dakhila_number: `D-${1001 + idx}`,
+      monthly_fee: s.residential ? 2300 : 800,
+      name_ar_status: "empty",
+      father_name_ar_status: "empty",
+      mother_name_ar_status: "empty",
+      created_at: now.toISOString(),
+    };
+    createdStudents.push({ id: sRef.id, ...record });
+    return { type: "set", ref: sRef, data: record };
+  });
 
-    // 2. Create 20 Bengali demo Students (50% residential, classes হিফজ ১-৪)
-    const createdStudents = asArray(
-      await serviceRole.entities.Students.bulkCreate(
-        DEMO_STUDENTS.map((s) => ({
-          organization_id: orgId,
-          name: s.name,
-          class_name: s.class_name,
-          parent_phone: s.phone,
-          residential_status: s.residential,
-          created_at: now.toISOString(),
-        }))
-      )
-    );
+  // 3. Create FeeRecords for last 2 months
+  const months = [monthKeyOffset(-1), monthKeyOffset(0)];
+  const residentialCat = ensuredCats.find((c) => c.name === "আবাসিক");
+  const foodCat = ensuredCats.find((c) => c.name === "খাবার");
+  const feeOps = [];
 
-    // 3. Create FeeRecords for last 2 months (previous + current), mix of paid and due
-    const months = [monthKeyOffset(-1), monthKeyOffset(0)];
-    const feeRows = [];
-    const residentialCat = ensuredCats.find((c) => c.name === "আবাসিক");
-    const foodCat = ensuredCats.find((c) => c.name === "খাবার");
-
-    for (let i = 0; i < createdStudents.length; i += 1) {
-      const student = createdStudents[i];
-      for (let m = 0; m < months.length; m += 1) {
-        const month = months[m];
-        if (residentialCat) {
-          feeRows.push({
+  for (let i = 0; i < createdStudents.length; i += 1) {
+    const student = createdStudents[i];
+    for (let m = 0; m < months.length; m += 1) {
+      const month = months[m];
+      if (residentialCat) {
+        feeOps.push({
+          type: "set",
+          ref: doc(collection(db, "feeRecords")),
+          data: {
             organization_id: orgId,
             student_id: student.id,
             category_id: residentialCat.id,
@@ -1530,10 +1461,14 @@ export const seedDemoData = createServerFn({ method: "POST" })
             status: (i + m) % 3 === 0 ? "due" : "paid",
             month,
             recorded_at: now.toISOString(),
-          });
-        }
-        if (foodCat) {
-          feeRows.push({
+          },
+        });
+      }
+      if (foodCat) {
+        feeOps.push({
+          type: "set",
+          ref: doc(collection(db, "feeRecords")),
+          data: {
             organization_id: orgId,
             student_id: student.id,
             category_id: foodCat.id,
@@ -1541,276 +1476,96 @@ export const seedDemoData = createServerFn({ method: "POST" })
             status: (i + m) % 4 === 0 ? "due" : "paid",
             month,
             recorded_at: now.toISOString(),
-          });
-        }
+          },
+        });
       }
     }
+  }
 
-    if (feeRows.length > 0) {
-      await serviceRole.entities.FeeRecords.bulkCreate(feeRows);
-    }
-
-    // 4. Create HifzRecords for 10 students (random paras 1-15)
-    const hifzRows = [];
-    for (let i = 0; i < Math.min(10, createdStudents.length); i += 1) {
-      const student = createdStudents[i];
-      const paraCount = 2 + (i % 4); // 2 to 5 entries each
-      const usedParas = new Set();
-      for (let j = 0; j < paraCount; j += 1) {
-        let para = 1 + Math.floor(Math.random() * 15);
-        while (usedParas.has(para)) {
-          para = 1 + Math.floor(Math.random() * 15);
-        }
-        usedParas.add(para);
-        const entryDate = new Date(now);
-        entryDate.setDate(entryDate.getDate() - j * 7 - i);
-        hifzRows.push({
+  // 4. Create HifzRecords for 10 students
+  const hifzOps = [];
+  for (let i = 0; i < Math.min(10, createdStudents.length); i += 1) {
+    const student = createdStudents[i];
+    const paraCount = 2 + (i % 4);
+    const usedParas = new Set();
+    for (let j = 0; j < paraCount; j += 1) {
+      let para = 1 + Math.floor(Math.random() * 15);
+      while (usedParas.has(para)) {
+        para = 1 + Math.floor(Math.random() * 15);
+      }
+      usedParas.add(para);
+      const entryDate = new Date(now);
+      entryDate.setDate(entryDate.getDate() - j * 7 - i);
+      hifzOps.push({
+        type: "set",
+        ref: doc(collection(db, "hifzRecords")),
+        data: {
           organization_id: orgId,
           student_id: student.id,
           para_number: para,
           surah_name: DEMO_SURAHS[para - 1] || "",
           status: (i + j) % 3 === 0 ? "needs_revision" : "memorized",
           recorded_at: entryDate.toISOString(),
-        });
-      }
-    }
-
-    if (hifzRows.length > 0) {
-      await serviceRole.entities.HifzRecords.bulkCreate(hifzRows);
-    }
-
-    return {
-      studentsCount: createdStudents.length,
-      categoriesCount: ensuredCats.length,
-      feeRecordsCount: feeRows.length,
-      hifzRecordsCount: hifzRows.length,
-    };
-  });
-
-// --- AI Arabic Name Suggestion & Base44 Secrets Connection ---
-const ARABIC_SYSTEM_INSTRUCTION =
-  "শিক্ষার্থীর নামের সঠিক আরবি বানান দাও। যদি নিশ্চিত না হও, খালি রাখো বা শুধু জানাও যে নিশ্চিত নয়। কেবল এই JSON ফরম্যাটে উত্তর দাও: {\"arabic\": \"...\", \"uncertain\": false, \"note\": \"\"}। নিশ্চিত না হলে arabic খালি স্ট্রিং \"\" এবং uncertain true দাও।";
-
-function getServerAiKey(provider) {
-  const env = typeof process !== "undefined" ? process.env : {};
-  if (provider === "anthropic") {
-    return String(env?.ANTHROPIC_API_KEY || env?.AI_API_KEY || "").trim();
-  }
-  return String(env?.OPENAI_API_KEY || env?.AI_API_KEY || "").trim();
-}
-
-function getActiveAiProvider(organization) {
-  return organization?.ai_provider === "anthropic" ? "anthropic" : "openai";
-}
-
-async function callAiProvider({ provider, apiKey, systemPrompt, userPrompt, maxTokens = 200 }) {
-  if (provider === "anthropic") {
-    const model =
-      (typeof process !== "undefined" && process.env?.ANTHROPIC_MODEL) ||
-      "claude-3-5-haiku-latest";
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens,
-        temperature: 0.1,
-        system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(`Anthropic API error (${response.status})`);
-    }
-    const json = await response.json();
-    const block = Array.isArray(json?.content)
-      ? json.content.find((b) => b.type === "text")
-      : null;
-    return String(block?.text || "").trim();
-  }
-
-  const model =
-    (typeof process !== "undefined" && process.env?.OPENAI_MODEL) || "gpt-4o-mini";
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      temperature: 0.1,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`OpenAI API error (${response.status})`);
-  }
-  const json = await response.json();
-  return String(json?.choices?.[0]?.message?.content || "").trim();
-}
-
-function parseArabicJsonResponse(rawText) {
-  const cleaned = String(rawText || "").trim();
-  const match = cleaned.match(/\{[\s\S]*\}/);
-  if (match) {
-    try {
-      const parsed = JSON.parse(match[0]);
-      const arabic = String(parsed?.arabic || "").trim();
-      const uncertain = Boolean(parsed?.uncertain) || !arabic;
-      return { arabic, uncertain, note: String(parsed?.note || "").trim() };
-    } catch {
-      // Fallback below
-    }
-  }
-  // If AI replied without JSON, only accept clean Arabic characters
-  if (/[\u0600-\u06FF]/.test(cleaned) && cleaned.length <= 120) {
-    return { arabic: cleaned.replace(/["'`]/g, "").trim(), uncertain: false, note: "" };
-  }
-  return { arabic: "", uncertain: true, note: "নিশ্চিত হওয়া যায়নি।" };
-}
-
-// Admin-only: never exposes any secret key value — only boolean flags.
-export const getAiSettings = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const provider = getActiveAiProvider(organization);
-    return {
-      provider,
-      hasOpenaiKey: Boolean(getServerAiKey("openai")),
-      hasAnthropicKey: Boolean(getServerAiKey("anthropic")),
-    };
-  });
-
-// Admin-only: saves the organization's preferred AI provider (non-secret metadata).
-export const saveAiSettings = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ provider: z.enum(["openai", "anthropic"]) }))
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    await serviceRole.entities.Organizations.update(organization.id, {
-      ai_provider: data.provider,
-    });
-    return {
-      provider: data.provider,
-      hasOpenaiKey: Boolean(getServerAiKey("openai")),
-      hasAnthropicKey: Boolean(getServerAiKey("anthropic")),
-    };
-  });
-
-// Admin-only: tests AI API connectivity server-side using Base44 Secret or a one-time key (never stored).
-export const testAiConnection = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      provider: z.enum(["openai", "anthropic"]),
-      apiKey: z.string().max(300).optional(),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    await requireAdminOrg(serviceRole, context.user.email);
-
-    const apiKey = (data.apiKey || "").trim() || getServerAiKey(data.provider);
-    if (!apiKey) {
-      return {
-        ok: false,
-        message:
-          data.provider === "anthropic"
-            ? "Anthropic API Key পাওয়া যায়নি। Base44 Secrets-এ ANTHROPIC_API_KEY সেট করুন অথবা পরীক্ষার জন্য উপরে Key লিখুন।"
-            : "OpenAI API Key পাওয়া যায়নি। Base44 Secrets-এ OPENAI_API_KEY সেট করুন অথবা পরীক্ষার জন্য উপরে Key লিখুন।",
-      };
-    }
-
-    try {
-      const reply = await callAiProvider({
-        provider: data.provider,
-        apiKey,
-        systemPrompt: ARABIC_SYSTEM_INSTRUCTION,
-        userPrompt: "বাংলা নাম: আব্দুল্লাহ, ইংরেজি নাম: Abdullah",
-        maxTokens: 120,
+        },
       });
-      const parsed = parseArabicJsonResponse(reply);
-      return {
-        ok: true,
-        message: parsed.arabic
-          ? `সংযোগ সফল! নমুনা প্রস্তাব: ${parsed.arabic}`
-          : "AI সংযোগ সফল হয়েছে।",
-      };
-    } catch {
-      return {
-        ok: false,
-        message: "AI সার্ভিসের সাথে সংযোগ করা যায়নি। API Key ও প্রোভাইডার যাচাই করে আবার চেষ্টা করুন।",
-      };
     }
+  }
+
+  await commitOperations(db, [...studentOps, ...feeOps, ...hifzOps]);
+
+  return {
+    studentsCount: createdStudents.length,
+    categoriesCount: ensuredCats.length,
+    feeRecordsCount: feeOps.length,
+    hifzRecordsCount: hifzOps.length,
+  };
+}
+
+// --- AI Arabic Name Settings (No API keys are ever stored in frontend code or Firestore) ---
+export async function getAiSettings() {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const { organization } = await requireAdminOrg(db, user.email);
+  return {
+    provider: organization?.ai_provider === "anthropic" ? "anthropic" : "openai",
+    hasOpenaiKey: false,
+    hasAnthropicKey: false,
+  };
+}
+
+export async function saveAiSettings(rawInput) {
+  const { db } = ensureFirebase();
+  const user = await requireUser();
+  const data = z.object({ provider: z.enum(["openai", "anthropic"]) }).parse(unwrap(rawInput));
+  const { organization } = await requireAdminOrg(db, user.email);
+  await updateDoc(doc(db, "organizations", organization.id), {
+    ai_provider: data.provider,
   });
+  return {
+    provider: data.provider,
+    hasOpenaiKey: false,
+    hasAnthropicKey: false,
+  };
+}
 
-// Admin-only: suggests an Arabic spelling from Bengali + English names using Base44 Secrets.
-export const suggestArabicName = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      name_bn: z.string().min(1).max(120),
-      name_en: z.string().min(1).max(120),
-      roleLabel: z.string().max(60).optional(),
-    })
-  )
-  .handler(async ({ data, context }) => {
-    const serviceRole = context.getBase44().asServiceRole;
-    const { organization } = await requireAdminOrg(serviceRole, context.user.email);
-    const provider = getActiveAiProvider(organization);
-    const apiKey = getServerAiKey(provider);
+export async function testAiConnection() {
+  const user = await requireUser();
+  if (!user) throw forbiddenError();
+  return {
+    ok: false,
+    message:
+      "নিরাপত্তার কারণে AI API Key ব্রাউজারে রাখা হয় না। AI আরবি নাম প্রস্তাব সক্রিয় করতে পরবর্তীতে একটি নিরাপদ Netlify Function বা Firebase Cloud Function যুক্ত করে সেখানে API Key সেট করুন।",
+  };
+}
 
-    if (!apiKey) {
-      return {
-        suggestion: "",
-        status: "empty",
-        configured: false,
-        message:
-          "AI API কনফিগার করা নেই। সেটিংস → API সংযোগ থেকে Base44 Secrets-এ API Key সেট করুন, অথবা নিজে আরবি নাম লিখুন।",
-      };
-    }
-
-    try {
-      const raw = await callAiProvider({
-        provider,
-        apiKey,
-        systemPrompt: ARABIC_SYSTEM_INSTRUCTION,
-        userPrompt: `ব্যক্তি: ${data.roleLabel || "শিক্ষার্থী"}\nবাংলা নাম: ${data.name_bn}\nইংরেজি নাম: ${data.name_en}`,
-        maxTokens: 180,
-      });
-      const parsed = parseArabicJsonResponse(raw);
-      if (parsed.uncertain || !parsed.arabic) {
-        return {
-          suggestion: "",
-          status: "empty",
-          configured: true,
-          message: parsed.note || "AI এই নামের আরবি বানান সম্পর্কে নিশ্চিত নয়। অনুগ্রহ করে নিজে লিখুন।",
-        };
-      }
-      return {
-        suggestion: parsed.arabic,
-        status: "ai_suggested",
-        configured: true,
-        note: parsed.note || "AI প্রস্তাবটি যাচাই করুন। ঠিক থাকলে 'ঠিক আছে' চাপুন অথবা নিজে সংশোধন করুন।",
-      };
-    } catch {
-      return {
-        suggestion: "",
-        status: "empty",
-        configured: true,
-        message: "AI প্রস্তাব আনা যায়নি। অনুগ্রহ করে নিজে আরবি নাম লিখুন।",
-      };
-    }
-  });
+export async function suggestArabicName() {
+  const user = await requireUser();
+  if (!user) throw forbiddenError();
+  return {
+    suggestion: "",
+    status: "empty",
+    configured: false,
+    message:
+      "AI API সার্ভার-সাইডে কনফিগার করা নেই। এখন অনুগ্রহ করে আরবি নামটি নিজে লিখুন। (নিরাপত্তার জন্য API Key ফ্রন্টএন্ডে রাখা হয়নি।)",
+  };
+}

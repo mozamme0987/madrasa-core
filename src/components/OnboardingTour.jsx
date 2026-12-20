@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { ArrowRight, BookOpen, LayoutDashboard, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { bn } from "@/lib/bn";
@@ -30,8 +29,8 @@ const TOUR_STEPS = [
 ];
 
 export default function OnboardingTour({ enabled = true }) {
-  const fetchStatus = useServerFn(getTourStatus);
-  const saveDone = useServerFn(completeOnboardingTour);
+  const fetchStatus = getTourStatus;
+  const saveDone = completeOnboardingTour;
 
   const [visible, setVisible] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);

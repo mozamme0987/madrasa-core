@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { Loader2 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import RequireAdmin from "@/components/RequireAdmin";
@@ -21,7 +20,7 @@ function EditStudentRoute() {
 
 function EditStudentPage() {
   const { studentId } = Route.useParams();
-  const fetchStudent = useServerFn(getStudentById);
+  const fetchStudent = getStudentById;
   const [student, setStudent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { Loader2, Plus, Tag, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import PageHeader from "@/components/PageHeader";
@@ -28,8 +27,8 @@ function FeesRoute() {
 
 function FeesPage() {
   const { organization } = useOrg();
-  const fetchFees = useServerFn(listFeesData);
-  const payFee = useServerFn(markFeePaid);
+  const fetchFees = listFeesData;
+  const payFee = markFeePaid;
   const [month, setMonth] = useState(currentMonth());
   const [records, setRecords] = useState([]);
   const [students, setStudents] = useState([]);

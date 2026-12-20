@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,7 +18,7 @@ export default function FeeDialog({
   defaultMonth,
   onSaved,
 }) {
-  const createFee = useServerFn(createFeeRecord);
+  const createFee = createFeeRecord;
   const [form, setForm] = useState({
     student_id: "",
     category_id: "",

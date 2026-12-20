@@ -1,63 +1,55 @@
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { DefaultCatchBoundary } from "@/components/DefaultCatchBoundary";
 import { NotFound } from "@/components/NotFound";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/lib/AuthContext";
-import { Base44Scripts } from "base44:document";
-import appCss from "@/index.css?url";
+import { isFirebaseConfigured } from "@/lib/firebase";
 
 export const Route = createRootRoute({
-  // Per-page <title>/meta come from each route's head(); this is the shared base.
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "মাদরাসাকোর | মাদরাসা ব্যবস্থাপনা" },
-      {
-        name: "description",
-        content:
-          "মাদরাসার শিক্ষার্থী, ফি ও হিফজ অগ্রগতি পরিচালনার সহজ ব্যবস্থাপনা সিস্টেম।",
-      },
-    ],
-    // No icon link: the platform adds the app's logo when serving.
-    links: [
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Tiro+Bangla:ital@0;1&display=swap",
-      },
-      { rel: "stylesheet", href: appCss },
-    ],
-  }),
   errorComponent: DefaultCatchBoundary,
   notFoundComponent: () => <NotFound />,
-  shellComponent: RootDocument,
   component: RootComponent,
 });
 
+function FirebaseConfigMissingBanner() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <div className="w-full max-w-lg rounded-2xl border border-amber-300 bg-card p-6 shadow-sm space-y-4">
+        <div className="space-y-1">
+          <h1 className="text-xl font-bold text-foreground">Firebase কনফিগারেশন পাওয়া যায়নি</h1>
+          <p className="text-sm text-muted-foreground">
+            মাদরাসাকোর চালু করতে Netlify অথবা লোকাল <code>.env</code> ফাইলে নিচের Environment Variable গুলো যোগ করুন এবং সাইটটি পুনরায় ডিপ্লয় করুন:
+          </p>
+        </div>
+        <pre className="rounded-xl bg-muted p-4 text-xs overflow-x-auto text-foreground leading-relaxed">
+{`VITE_FIREBASE_API_KEY=...
+VITE_FIREBASE_AUTH_DOMAIN=...
+VITE_FIREBASE_PROJECT_ID=...
+VITE_FIREBASE_STORAGE_BUCKET=...
+VITE_FIREBASE_MESSAGING_SENDER_ID=...
+VITE_FIREBASE_APP_ID=...`}
+        </pre>
+        <p className="text-xs text-muted-foreground">
+          Firebase Console → Project Settings → General → Your apps (Web app) থেকে এই মানগুলো পাওয়া যাবে।
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function RootComponent() {
+  if (!isFirebaseConfigured) {
+    return (
+      <>
+        <FirebaseConfigMissingBanner />
+        <Toaster />
+      </>
+    );
+  }
   return (
     <AuthProvider>
       <Outlet />
       <Toaster />
     </AuthProvider>
-  );
-}
-
-// The document. There is no index.html: the server renders <html> from here.
-function RootDocument({ children }) {
-  return (
-    <html lang="bn">
-      <head>
-        <HeadContent />
-      </head>
-      {/* data-react-root: the builder's preview bridge looks for #root and falls back to this. */}
-      <body data-react-root="true">
-        {children}
-        <Base44Scripts />
-        <Scripts />
-      </body>
-    </html>
   );
 }

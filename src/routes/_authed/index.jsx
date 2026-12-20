@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowRight,
   BookOpen,
@@ -53,7 +52,7 @@ const EMPTY_STATE = {
 function DashboardPage() {
   const { organization, role } = useOrg();
   const isAdmin = role === "admin";
-  const loadDashboard = useServerFn(getDashboardData);
+  const loadDashboard = getDashboardData;
   const month = currentMonth();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");

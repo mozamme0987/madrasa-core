@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -12,8 +11,8 @@ import { addOnboardingStudents, updateStudent } from "@/lib/server-fns";
 const QUICK_CLASSES = ["হিফজ বিভাগ", "কিতাব বিভাগ"];
 
 export default function StudentDialog({ open, onOpenChange, student, onSaved }) {
-  const addStudents = useServerFn(addOnboardingStudents);
-  const editStudent = useServerFn(updateStudent);
+  const addStudents = addOnboardingStudents;
+  const editStudent = updateStudent;
   const [form, setForm] = useState({
     name: "",
     class_name: "",

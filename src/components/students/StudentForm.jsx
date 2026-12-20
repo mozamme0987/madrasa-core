@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import ArabicNameField from "@/components/students/ArabicNameField";
@@ -88,9 +87,9 @@ const EMPTY_FORM = {
 
 export default function StudentForm({ student = null }) {
   const navigate = useNavigate();
-  const addStudents = useServerFn(addOnboardingStudents);
-  const editStudent = useServerFn(updateStudent);
-  const requestArabic = useServerFn(suggestArabicName);
+  const addStudents = addOnboardingStudents;
+  const editStudent = updateStudent;
+  const requestArabic = suggestArabicName;
   const isEditing = Boolean(student?.id);
 
   const [form, setForm] = useState(EMPTY_FORM);

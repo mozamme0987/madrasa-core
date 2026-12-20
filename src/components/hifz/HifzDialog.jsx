@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useServerFn } from "@tanstack/react-start";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,7 +10,7 @@ const selectClass =
   "h-11 w-full rounded-xl border border-input bg-card px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring";
 
 export default function HifzDialog({ open, onOpenChange, students, record, onSaved }) {
-  const saveHifz = useServerFn(saveHifzRecord);
+  const saveHifz = saveHifzRecord;
   const [form, setForm] = useState({
     student_id: "",
     para_number: "",

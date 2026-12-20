@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   Download,
   FileBarChart,
@@ -34,8 +33,8 @@ function ReportsRoute() {
 }
 
 function ReportsPage() {
-  const fetchReports = useServerFn(getReportsData);
-  const uploadReport = useServerFn(uploadAndSaveReport);
+  const fetchReports = getReportsData;
+  const uploadReport = uploadAndSaveReport;
 
   const [month, setMonth] = useState(currentMonth());
   const [selectedStudentId, setSelectedStudentId] = useState(() => {
@@ -122,7 +121,7 @@ function ReportsPage() {
       // Always download locally so the admin immediately gets the file
       downloadBlob(blob, fileName);
 
-      // Upload to Base44 storage and save Reports record with file_url
+      // Upload to Firebase Storage and save reports record with file_url
       try {
         await uploadReport({
           data: {

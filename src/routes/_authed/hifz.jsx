@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { BookOpen, Loader2, Pencil, Plus } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import NoOrganization from "@/components/NoOrganization";
@@ -17,7 +16,7 @@ export const Route = createFileRoute("/_authed/hifz")({
 
 function HifzPage() {
   const { organization } = useOrg();
-  const fetchHifz = useServerFn(listHifzData);
+  const fetchHifz = listHifzData;
   const [records, setRecords] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);

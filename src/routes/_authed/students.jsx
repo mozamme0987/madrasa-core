@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   ChevronLeft,
   ChevronRight,
@@ -58,8 +57,8 @@ function StatusBadge({ residential }) {
 function StudentsPage() {
   const { organization, role } = useOrg();
   const isAdmin = role === "admin";
-  const fetchStudents = useServerFn(listStudents);
-  const removeStudent = useServerFn(deleteStudent);
+  const fetchStudents = listStudents;
+  const removeStudent = deleteStudent;
 
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);

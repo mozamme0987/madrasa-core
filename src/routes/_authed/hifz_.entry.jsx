@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
   BookOpen,
@@ -86,9 +85,9 @@ function StatusBadge({ status }) {
 
 function HifzEntryPage() {
   const { organization } = useOrg();
-  const fetchHifz = useServerFn(listHifzData);
-  const saveHifz = useServerFn(saveHifzRecord);
-  const removeHifz = useServerFn(deleteHifzRecord);
+  const fetchHifz = listHifzData;
+  const saveHifz = saveHifzRecord;
+  const removeHifz = deleteHifzRecord;
   const formRef = useRef(null);
 
   const [students, setStudents] = useState([]);

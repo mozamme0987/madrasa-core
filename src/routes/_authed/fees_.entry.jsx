@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
   CheckCheck,
@@ -59,9 +58,9 @@ function OverallStatusBadge({ status }) {
 }
 
 function FeeEntryPage() {
-  const fetchFees = useServerFn(listFeesData);
-  const toggleStatus = useServerFn(toggleFeeStatus);
-  const markAllPaid = useServerFn(bulkMarkCategoryPaid);
+  const fetchFees = listFeesData;
+  const toggleStatus = toggleFeeStatus;
+  const markAllPaid = bulkMarkCategoryPaid;
 
   const [month, setMonth] = useState(currentMonth());
   const [students, setStudents] = useState([]);

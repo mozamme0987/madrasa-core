@@ -1,0 +1,30 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /reports/{orgId}/{fileName} {
+      function isMember() {
+        return request.auth != null
+          && request.auth.token.email != null
+          && firestore.exists(/databases/(default)/documents/memberships/$(request.auth.token.email.lower()));
+      }
+      function membership() {
+        return firestore.get(/databases/(default)/documents/memberships/$(request.auth.token.email.lower())).data;
+      }
+      function isOrgAdmin() {
+        return isMember()
+          && membership().organization_id == orgId
+          && membership().role == 'admin';
+      }
+
+      allow read: if isOrgAdmin();
+      allow write: if isOrgAdmin()
+        && request.resource.size < 20 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

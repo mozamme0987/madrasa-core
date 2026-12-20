@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute, useRouter } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   AlertTriangle,
   Building2,
@@ -85,15 +84,15 @@ function toCsv(headers, rows) {
 
 function SettingsPage() {
   const router = useRouter();
-  const loadSettings = useServerFn(getSettingsData);
-  const saveOrg = useServerFn(updateOrganization);
-  const upsertMember = useServerFn(saveMemberRole);
-  const deleteMember = useServerFn(removeMember);
-  const exportData = useServerFn(exportOrganizationData);
-  const runSeedDemo = useServerFn(seedDemoData);
-  const fetchAiSettings = useServerFn(getAiSettings);
-  const updateAiSettings = useServerFn(saveAiSettings);
-  const checkAiConnection = useServerFn(testAiConnection);
+  const loadSettings = getSettingsData;
+  const saveOrg = updateOrganization;
+  const upsertMember = saveMemberRole;
+  const deleteMember = removeMember;
+  const exportData = exportOrganizationData;
+  const runSeedDemo = seedDemoData;
+  const fetchAiSettings = getAiSettings;
+  const updateAiSettings = saveAiSettings;
+  const checkAiConnection = testAiConnection;
 
   const [loading, setLoading] = useState(true);
   const [savingOrg, setSavingOrg] = useState(false);
@@ -436,7 +435,7 @@ function SettingsPage() {
       setAiApiKeyInput("");
       toast.success("AI প্রোভাইডার সংরক্ষিত হয়েছে", {
         description:
-          "নিরাপত্তার জন্য API Key Base44 Secrets-এ (OPENAI_API_KEY / ANTHROPIC_API_KEY) সংরক্ষণ করুন।",
+          "নিরাপত্তার জন্য API Key সার্ভার-সাইডে (Netlify Function বা Firebase Cloud Function) সংরক্ষণ করুন।",
       });
     } catch (err) {
       toast.error(friendlyError(err, "AI সেটিংস সংরক্ষণ করা যায়নি।"));
@@ -926,14 +925,14 @@ function SettingsPage() {
                   autoComplete="off"
                   value={aiApiKeyInput}
                   onChange={(e) => setAiApiKeyInput(e.target.value)}
-                  placeholder="sk-... (খালি রাখলে Base44 Secret ব্যবহার হবে)"
+                  placeholder="sk-... (সার্ভার-সাইড Function সেটআপ না হওয়া পর্যন্ত নিষ্ক্রিয়)"
                   className="h-11"
                 />
               </div>
             </div>
 
             <div className="rounded-2xl border border-amber-300/70 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
-              <strong>নিরাপত্তা নোট:</strong> API Key কখনোই ব্রাউজার বা ডাটাবেসে প্লেইনটেক্সটে সংরক্ষণ করা হয় না। স্থায়ীভাবে ব্যবহারের জন্য Base44 ড্যাশবোর্ডের <strong>Settings → Secrets</strong> (অথবা CLI: <code className="rounded bg-white/70 px-1">npx base44 secrets set OPENAI_API_KEY=...</code>) এ <code className="rounded bg-white/70 px-1">OPENAI_API_KEY</code> অথবা <code className="rounded bg-white/70 px-1">ANTHROPIC_API_KEY</code> সেট করুন।
+              <strong>নিরাপত্তা নোট:</strong> API Key কখনোই ব্রাউজার বা Firestore ডাটাবেসে প্লেইনটেক্সটে সংরক্ষণ করা হয় না। AI আরবি নাম প্রস্তাব চালু করতে একটি নিরাপদ <strong>Netlify Function</strong> অথবা <strong>Firebase Cloud Function</strong> যুক্ত করে সেখানে সার্ভার-সাইড Environment Variable হিসেবে <code className="rounded bg-white/70 px-1">OPENAI_API_KEY</code> অথবা <code className="rounded bg-white/70 px-1">ANTHROPIC_API_KEY</code> সেট করুন।
             </div>
 
             {aiTestResult && (

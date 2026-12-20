@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
   BookOpen,
@@ -44,7 +43,7 @@ function formatDateBn(iso) {
 
 function HifzProgressPage() {
   const { organization } = useOrg();
-  const fetchHifz = useServerFn(listHifzData);
+  const fetchHifz = listHifzData;
 
   const [students, setStudents] = useState([]);
   const [records, setRecords] = useState([]);

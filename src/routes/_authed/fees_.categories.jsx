@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, Loader2, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import PageHeader from "@/components/PageHeader";
@@ -39,9 +38,9 @@ function FeeCategoriesRoute() {
 }
 
 function FeeCategoriesPage() {
-  const fetchCategories = useServerFn(listFeeCategoriesWithCounts);
-  const saveCategory = useServerFn(upsertFeeCategory);
-  const removeCategory = useServerFn(deleteFeeCategory);
+  const fetchCategories = listFeeCategoriesWithCounts;
+  const saveCategory = upsertFeeCategory;
+  const removeCategory = deleteFeeCategory;
 
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
