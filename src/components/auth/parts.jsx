@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { signInWithPopup } from "firebase/auth";
 import { Loader2 } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { GoogleIcon } from "./GoogleIcon";
 import { returnToSearch } from "@/lib/authReturnTo";
 import { friendlyError } from "@/lib/errors";
-import { auth, googleProvider } from "@/lib/firebase";
+import { ensureFirebase, googleProvider } from "@/lib/firebase";
 
 export function AuthError({ children }) {
   if (!children) return null;
@@ -31,23 +32,40 @@ export function SubmitButton({ busy, busyLabel, children, ...props }) {
   );
 }
 
-export function GoogleButton({ returnTo = "/", onError }) {
+export function GoogleButton({ returnTo = "/", onError, onBeforeSignIn, disabled = false }) {
+  const [busy, setBusy] = useState(false);
+
   return (
     <Button
       type="button"
       variant="outline"
       className="mb-6 h-12 w-full text-sm font-medium"
+      disabled={busy || disabled}
       onClick={async () => {
+        onError?.("");
+        onBeforeSignIn?.();
+        setBusy(true);
         try {
+          const { auth } = ensureFirebase();
           await signInWithPopup(auth, googleProvider);
           window.location.href = returnTo || "/";
         } catch (err) {
           onError?.(friendlyError(err, "Google দিয়ে লগইন করা যায়নি।"));
+          setBusy(false);
         }
       }}
     >
-      <GoogleIcon className="mr-2 h-5 w-5" />
-      Google দিয়ে চালিয়ে যান
+      {busy ? (
+        <>
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+          Google-এ সংযোগ হচ্ছে...
+        </>
+      ) : (
+        <>
+          <GoogleIcon className="mr-2 h-5 w-5" />
+          Google দিয়ে চালিয়ে যান
+        </>
+      )}
     </Button>
   );
 }

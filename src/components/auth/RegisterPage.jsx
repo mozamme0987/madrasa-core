@@ -55,7 +55,17 @@ export function RegisterPage() {
 
   return (
     <AuthLayout icon={UserPlus} title="অ্যাকাউন্ট খুলুন" subtitle="মাদরাসার নাম দিয়ে শুরু করুন">
-      <GoogleButton returnTo="/onboarding" onError={setError} />
+      <GoogleButton
+        returnTo="/onboarding"
+        onError={setError}
+        disabled={busy}
+        onBeforeSignIn={() => {
+          const trimmedOrg = orgName.trim();
+          if (trimmedOrg.length >= 2) {
+            sessionStorage.setItem("pending_org_name", trimmedOrg);
+          }
+        }}
+      />
       <OrDivider />
       <AuthError>{error}</AuthError>
       <form onSubmit={register} className="space-y-4">

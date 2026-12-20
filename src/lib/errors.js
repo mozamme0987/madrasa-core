@@ -29,6 +29,21 @@ export function friendlyError(err, fallback = "কিছু একটা সম�
   if (code === "auth/popup-closed-by-user") {
     return "Google লগইন বাতিল করা হয়েছে।";
   }
+  if (code === "auth/popup-blocked") {
+    return "ব্রাউজার পপ-আপ ব্লক করেছে। পপ-আপ অনুমতি দিয়ে আবার চেষ্টা করুন।";
+  }
+  if (code === "auth/cancelled-popup-request") {
+    return "আগের Google লগইন পপ-আপ বাতিল করা হয়েছে। আবার চেষ্টা করুন।";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Google লগইন বর্তমানে Firebase Console-এ চালু করা নেই।";
+  }
+  if (code === "auth/configuration-not-found") {
+    return "Firebase Authentication এখনো কনফিগার করা হয়নি।";
+  }
+  if (code === "auth/account-exists-with-different-credential") {
+    return "এই ইমেইল দিয়ে অন্য একটি লগইন পদ্ধতি ইতিমধ্যে নিবন্ধিত আছে।";
+  }
   if (code === "auth/unauthorized-domain") {
     return "এই ডোমেইনটি Firebase Authentication-এ অনুমোদিত নয়। Authorized domains-এ যোগ করুন।";
   }

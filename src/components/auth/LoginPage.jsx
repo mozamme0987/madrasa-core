@@ -31,7 +31,7 @@ export function LoginPage() {
 
   return (
     <AuthLayout icon={LogIn} title="স্বাগতম" subtitle="আপনার অ্যাকাউন্টে লগইন করুন">
-      <GoogleButton returnTo={returnTo} onError={setError} />
+      <GoogleButton returnTo={returnTo} onError={setError} disabled={busy} />
       <OrDivider />
       <AuthError>{error}</AuthError>
       <form onSubmit={submit} className="space-y-4">
